@@ -44,9 +44,12 @@
 #     copy on a card: the newer list kept, the older one refused after it.
 #
 # 11. tools/ready: this repository's placeholders refused, a set-up copy
-#     taken. tools/verdict and tools/reviewed against a stand-in for gh: the
+#     taken, a CODEOWNERS that leaves a file with no owner refused.
+#     tools/verdict and tools/reviewed against a stand-in for gh: the
 #     status `checks` from what GitHub says a pull request changes, and
-#     never from a run the pull request could have rewritten.
+#     never from a run the pull request could have rewritten; a list of
+#     files that is not whole, a pull request that moved while it was read,
+#     a file nobody owns, a run that did not end well: never success.
 #
 # A line for each thing, "ok" or "FAIL", with the tools' own lines under it.
 # It ends with 1 when anything failed.
@@ -148,34 +151,34 @@ git -C "$C" -c user.name=selftest -c user.email=selftest@invalid commit -q -m "$
 # ---- 1 ----
 part "1. the entry"
 passes "an entry's fields, and handhelds the SDK knows" \
-	python3 "$HERE/entry-check" --root "$C" --firmware "$FW" "$ENTRY"
+	python3 -I "$HERE/entry-check" --root "$C" --firmware "$FW" "$ENTRY"
 passes "a pull request that adds one app.txt: kind app" \
-	python3 "$HERE/entry-check" --root "$C" --base HEAD~1
+	python3 -I "$HERE/entry-check" --root "$C" --base HEAD~1
 echo "more" >> "$C/stops.txt"
 git -C "$C" -c user.name=selftest -c user.email=selftest@invalid commit -q -a -m "and the catalog's own file"
 refuses "a pull request that changes an app and the catalog's own files" "one or the other" \
-	python3 "$HERE/entry-check" --root "$C" --base HEAD~2
+	python3 -I "$HERE/entry-check" --root "$C" --base HEAD~2
 git -C "$C" reset -q --hard HEAD~1
 G="git -C $C -c user.name=selftest -c user.email=selftest@invalid"
 echo "# more" >> "$C/stops.txt"
 $G commit -q -a -m "the catalog's own file alone"
-out=$(python3 "$HERE/entry-check" --root "$C" --base HEAD~1 2>&1)
+out=$(python3 -I "$HERE/entry-check" --root "$C" --base HEAD~1 2>&1)
 case $out in "kind catalog"*) ok "a pull request that changes the catalog's own files alone: kind catalog, no app checked" ;; *) bad "kind catalog" ;; esac
 under "$out"
 git -C "$C" reset -q --hard HEAD~1
 $G rm -q -r "apps/$ID"
 $G commit -q -m "$ID leaves"
-out=$(python3 "$HERE/entry-check" --root "$C" --base HEAD~1 2>&1)
+out=$(python3 -I "$HERE/entry-check" --root "$C" --base HEAD~1 2>&1)
 case $out in "kind leave"*) ok "a pull request that deletes an entry: kind leave" ;; *) bad "kind leave" ;; esac
 under "$out"
 git -C "$C" reset -q --hard HEAD~1
 sed 's/^commit .*/commit    abc123/' "$ENTRY" > "$T/short.txt"
 mkdir -p "$T/short/$ID" && mv "$T/short.txt" "$T/short/$ID/app.txt"
 refuses "a commit that is not a full hash" "not a full hash" \
-	python3 "$HERE/entry-check" --root "$C" "$T/short/$ID/app.txt"
+	python3 -I "$HERE/entry-check" --root "$C" "$T/short/$ID/app.txt"
 sed 's|^source .*|source    http://192.168.1.4/me/app|' "$ENTRY" > "$T/short/$ID/app.txt"
 refuses "a source that is not https" "not an https:// address" \
-	python3 "$HERE/entry-check" --root "$C" "$T/short/$ID/app.txt"
+	python3 -I "$HERE/entry-check" --root "$C" "$T/short/$ID/app.txt"
 
 # ---- 2 ----
 part "2. zyper check, on this computer"
@@ -232,7 +235,7 @@ if [ -z "$BUILT_HERE" ]; then
 		SUM=$(shasum -a 256 "$PACK" | cut -d' ' -f1)
 		printf 'id %s\nbuild %s\nfile %s\nsize %s\non-card %s\nsha256 %s\ntwice not-built-here\ncommit %s\nimage none\nsource local\nstrict no\n' \
 			"$ID" "$BUILD" "$ID-$BUILD.zyper" "$SIZE" "$SIZE" "$SUM" "$COMMIT" > "$D/pack.txt"
-		python3 "$HERE/entry-check" --root "$C" --manifest "$D/zyper.manifest" --facts "$D/entry.txt" "$ENTRY" > /dev/null
+		python3 -I "$HERE/entry-check" --root "$C" --manifest "$D/zyper.manifest" --facts "$D/entry.txt" "$ENTRY" > /dev/null
 		ok "NOT BUILT HERE (no docker, or no $IMAGE with $VOLUME): the pack is $PACK, built before"
 	else
 		bad "no compiler for the handhelds here, and no pack at \$SELFTEST_PACK: nothing to list"
@@ -242,10 +245,10 @@ D=$T/out/$ID
 
 # ---- 4 ----
 part "4. the lint"
-passes "the app as it is" python3 "$HERE/lint-app" --firmware "$FW" "$ENTRY" "$D"
+passes "the app as it is" python3 -I "$HERE/lint-app" --firmware "$FW" "$ENTRY" "$D"
 mkdir -p "$T/net" && cp -RP "$D/." "$T/net/"
 printf '#include <sys/socket.h>\nint phone_home(void) { return socket(2, 1, 0); /* connect("/dev/null") in a comment is no call */ }\nconst char *SAVES = "/mnt/SDCARD/Saves";\nint more(void) { return system("ls"); }\n' > "$T/net/src/net.c"
-out=$(python3 "$HERE/lint-app" --firmware "$FW" --out "$T/net.txt" "$ENTRY" "$T/net" 2>&1)
+out=$(python3 -I "$HERE/lint-app" --firmware "$FW" --out "$T/net.txt" "$ENTRY" "$T/net" 2>&1)
 if [ $? -ne 0 ] && grep -q 'refused: network: net.c:2: it calls socket()' "$T/net.txt" &&
 	grep -q 'refused: network: net.c:1: it includes <sys/socket.h>' "$T/net.txt" &&
 	grep -q 'refused: paths: net.c:3' "$T/net.txt" && grep -q 'refused: process: net.c:4: it calls system()' "$T/net.txt" &&
@@ -352,8 +355,8 @@ under "$(cat "$S")"
 
 # ---- 7 ----
 part "7. the report"
-passes "report.md and report.json" python3 "$HERE/report" "$ENTRY" "$D"
-if python3 - "$D/report.json" << 'EOF'
+passes "report.md and report.json" python3 -I "$HERE/report" "$ENTRY" "$D"
+if python3 -I - "$D/report.json" << 'EOF'
 import json, sys
 r = json.load(open(sys.argv[1]))
 assert r['report'] == 1 and r['id'] == 'hello-buttons' and r['pack']['sha256'] and r['published'] is None
@@ -364,7 +367,7 @@ EOF
 then ok "the JSON: a new app, rumble marked new, three pictures, the start skipped and flagged"; else bad "the JSON's facts"; fi
 [ ! -f "$D/report.md" ] || under "$(sed -n '1,12p' "$D/report.md")"
 mkdir -p "$T/failed" && echo "build-app: $ID does not build (the lines above are zyper's)" > "$T/failed/build.log"
-out=$(python3 "$HERE/report" "$ENTRY" "$T/failed" 2>&1)
+out=$(python3 -I "$HERE/report" "$ENTRY" "$T/failed" 2>&1)
 if grep -q '"passed": false' "$T/failed/report.json" 2> /dev/null && grep -q 'The build did not pass' "$T/failed/report.md"; then
 	ok "an app whose build failed: a report that says so, and does not pass"
 else
@@ -374,8 +377,8 @@ under "$out"
 
 # The report believes a picture only when its one record, its file and the
 # file's SHA-256 agree
-pictures_say() { python3 "$HERE/report" "$ENTRY" "$1" > /dev/null 2>&1; sed -n 's/^  "pictures": "\(.*\)",*$/\1/p' "$1/report.json" | sed -n 1p; }
-lint_says() { python3 "$HERE/report" "$ENTRY" "$1" > /dev/null 2>&1; sed -n 's/^  "lint": "\(.*\)",*$/\1/p' "$1/report.json" | sed -n 1p; }
+pictures_say() { python3 -I "$HERE/report" "$ENTRY" "$1" > /dev/null 2>&1; sed -n 's/^  "pictures": "\(.*\)",*$/\1/p' "$1/report.json" | sed -n 1p; }
+lint_says() { python3 -I "$HERE/report" "$ENTRY" "$1" > /dev/null 2>&1; sed -n 's/^  "lint": "\(.*\)",*$/\1/p' "$1/report.json" | sed -n 1p; }
 forge() { rm -rf "$T/forged" && mkdir -p "$T/forged" && cp -RP "$D/." "$T/forged/"; }
 forge
 [ "$(pictures_say "$T/forged")" = passed ] && ok "a copy of the app's folder, untouched: pictures passed" || bad "a copy, untouched"
@@ -401,13 +404,13 @@ passes "the firmware's appcat-check, built by the firmware's own rule" \
 AC=$T/fw/build-native/appcat-check
 passes "a key for this run (tools/catalog-key.sh new)" sh "$FW/tools/catalog-key.sh" new "$T/key.pem"
 refuses "a list with nothing published before it, and no --first" "--first was not said" \
-	python3 "$HERE/make-list" --root "$C" --packs "$T/out" --level 1 --out "$T/list1" --firmware "$FW" \
+	python3 -I "$HERE/make-list" --root "$C" --packs "$T/out" --level 1 --out "$T/list1" --firmware "$FW" \
 	--appcat-check "$AC" --trying
 refuses "a pack built for trying, without the selftest's word" "is never listed" \
-	python3 "$HERE/make-list" --root "$C" --packs "$T/out" --level 1 --out "$T/list1" --firmware "$FW" \
+	python3 -I "$HERE/make-list" --root "$C" --packs "$T/out" --level 1 --out "$T/list1" --firmware "$FW" \
 	--appcat-check "$AC" --first
 passes "the first list: seq 1, read back by the firmware's reader" \
-	python3 "$HERE/make-list" --root "$C" --packs "$T/out" --level 1 --out "$T/list1" --firmware "$FW" \
+	python3 -I "$HERE/make-list" --root "$C" --packs "$T/out" --level 1 --out "$T/list1" --firmware "$FW" \
 	--appcat-check "$AC" --first --trying
 [ ! -f "$T/list1/apps-1.txt" ] || under "$(cat "$T/list1/apps-1.txt")"
 ZYPEROS_CATALOG_KEY=$T/key.pem
@@ -418,19 +421,19 @@ unset ZYPEROS_CATALOG_KEY
 cp "$T/list1/built.txt" "$T/published/built.txt" 2> /dev/null
 passes "the firmware's appcat-check on the signed list" "$AC" "$T/published/apps-1.txt" "$T/keys" 1
 passes "the release's files, each as the signed list names it" \
-	python3 "$HERE/release-files" --keys "$T/keys" --firmware "$FW" --assets "$T/list1/assets.txt" \
+	python3 -I "$HERE/release-files" --keys "$T/keys" --firmware "$FW" --assets "$T/list1/assets.txt" \
 	"$T/release" "$T/published/apps-1.txt"
 [ ! -d "$T/release" ] || under "$(ls "$T/release" | tr '\n' ' ')"
 cp "$T/list1/files/$ID-1.zyper" "$T/pack.keep"
 printf 'x' >> "$T/list1/files/$ID-1.zyper"
 refuses "a pack changed after the list was signed: not laid out for the release" "is not the file the signed list names" \
-	python3 "$HERE/release-files" --keys "$T/keys" --firmware "$FW" --assets "$T/list1/assets.txt" \
+	python3 -I "$HERE/release-files" --keys "$T/keys" --firmware "$FW" --assets "$T/list1/assets.txt" \
 	"$T/release2" "$T/published/apps-1.txt"
 mv "$T/pack.keep" "$T/list1/files/$ID-1.zyper"
 
 # ---- 9 ----
 part "9. what must be refused"
-python3 - "$T/published/apps-1.txt" "$T/changed.txt" << 'EOF'
+python3 -I - "$T/published/apps-1.txt" "$T/changed.txt" << 'EOF'
 import sys
 data = bytearray(open(sys.argv[1], 'rb').read())
 at = data.index(b'name Hello') + 5
@@ -438,10 +441,10 @@ data[at] ^= 0x20                     # "Hello" to "hello": one bit of one byte
 open(sys.argv[2], 'wb').write(data)
 EOF
 refuses "one changed byte in the signed list: the firmware's reader" "does not match" "$AC" "$T/changed.txt" "$T/keys" 1
-passes "the pack is the one the report showed" python3 "$HERE/reviewed" --report "$D/report.json" "$D"
+passes "the pack is the one the report showed" python3 -I "$HERE/reviewed" --report "$D/report.json" "$D"
 sed 's/"sha256": "[0-9a-f]\{8\}/"sha256": "00000000/' "$D/report.json" > "$T/other-report.json"
 refuses "a pack that is not the one the report showed" "what was reviewed is not what was built" \
-	python3 "$HERE/reviewed" --report "$T/other-report.json" "$D"
+	python3 -I "$HERE/reviewed" --report "$T/other-report.json" "$D"
 refuses "a signature asked for in a pull request's job" "nothing is signed here" \
 	env GITHUB_EVENT_NAME=pull_request ZYPEROS_CATALOG_KEY="$T/key.pem" \
 	sh "$HERE/sign-list" "$T/list1/apps-1.txt" "$T/never.txt"
@@ -453,7 +456,7 @@ mkdir -p "$T/taken/$ID"
 sed 's|^source .*|source    https://codeberg.org/someone/else|' "$ENTRY" > "$T/taken/$ID/app.txt"
 mv "$C/apps/$ID" "$T/entry-aside"
 refuses "the id of a published app, from another repository" "is taken" \
-	python3 "$HERE/entry-check" --root "$C" --published "$T/published/apps-1.txt" "$T/taken/$ID/app.txt"
+	python3 -I "$HERE/entry-check" --root "$C" --published "$T/published/apps-1.txt" "$T/taken/$ID/app.txt"
 mv "$T/entry-aside" "$C/apps/$ID"
 
 ENTRY_KEPT=$T/entry-kept.txt
@@ -470,7 +473,7 @@ passes "list 1, as a handheld reads it: offered" "$P" "$T/published/apps-1.txt" 
 echo "$ID 1 It sent data it did not say it would." >> "$C/stops.txt"
 # Nothing is built this time: the record is carried from the published list
 passes "a stop line in stops.txt: the next list, seq 2, its record carried as it was signed" \
-	python3 "$HERE/make-list" --root "$C" --level 1 --out "$T/list2" --firmware "$FW" --published-only \
+	python3 -I "$HERE/make-list" --root "$C" --level 1 --out "$T/list2" --firmware "$FW" --published-only \
 	--appcat-check "$AC" --published "$T/published/apps-1.txt" --published-built "$T/published/built.txt"
 passes "signed with the key as the protected environment gives it (its text), against the published list" \
 	env CATALOG_SIGNING_KEY="$(cat "$T/key.pem")" \
@@ -487,14 +490,14 @@ refuses "the same card, given list 1 after it: an older list cannot hide the sto
 	"$P" "$T/published/apps-1.txt" "$T/keys" 1 keep "$T/card/Apps/.store"
 rm -rf "$C/apps/$ID"
 passes "the entry removed: the next list has no record of it and a left line" \
-	python3 "$HERE/make-list" --root "$C" --packs "$T/no-packs" --level 1 --out "$T/list3" --firmware "$FW" \
+	python3 -I "$HERE/make-list" --root "$C" --packs "$T/no-packs" --level 1 --out "$T/list3" --firmware "$FW" \
 	--appcat-check "$AC" --published "$T/list2/signed.txt" --published-built "$T/list2/built.txt"
 [ ! -f "$T/list3/apps-1.txt" ] || under "$(cat "$T/list3/apps-1.txt")"
 grep -q "^left $ID\$" "$T/list3/apps-1.txt" 2> /dev/null && ok "left $ID" || bad "no left line"
 
 # ---- 11 ----
 part "11. is the catalog set up, and the status checks"
-out=$(python3 "$HERE/ready" --root "$REPO" 2>&1)
+out=$(python3 -I "$HERE/ready" --root "$REPO" 2>&1)
 if [ $? -eq 1 ] && printf '%s' "$out" | grep -q 'board/decision. has no integration id yet' &&
 	printf '%s' "$out" | grep -q 'sdk-image.txt: image is still the placeholder'; then
 	ok "this repository as it is: not ready, each placeholder named"
@@ -507,9 +510,11 @@ mkdir -p "$R/rulesets" "$R/.github"
 sed -e "s/sha256:0\{64\}/sha256:$(printf '%064d' 0 | tr 0 a)/" -e "s/^firmware 0\{40\}/firmware $COMMIT/" "$REPO/sdk-image.txt" > "$R/sdk-image.txt"
 sed 's/"integration_id": 0 /"integration_id": 424242 /' "$REPO/rulesets/main.json" > "$R/rulesets/main.json"
 cp "$REPO/.github/CODEOWNERS" "$R/.github/CODEOWNERS"
-passes "the same with a digest, a commit and the Board's app in place: ready" python3 "$HERE/ready" --root "$R"
+passes "the same with a digest, a commit and the Board's app in place: ready" python3 -I "$HERE/ready" --root "$R"
 
-# GitHub, as a stand-in: it answers from a folder and keeps what it is told to write
+# GitHub, as a stand-in: it answers from a folder and keeps what it is told
+# to write. A pull request is the one line $F/pr; $F/pr.2 or pr.3, when
+# there, is what it has become by the second or third time it is asked.
 X=$T/gh
 mkdir -p "$X"
 cat > "$T/gh.sh" << 'EOF'
@@ -527,9 +532,14 @@ done
 case $all in
 "api repos/"*"/pulls?state=open"*) cat "$F/prs" ;;
 "api repos/"*"/pulls/"*"/files"*) cat "$F/files" ;;
+"api repos/"*"/pulls/"[0-9]*" --jq "*)
+	n=$(($(cat "$F/asked" 2> /dev/null || echo 0) + 1))
+	echo "$n" > "$F/asked"
+	if [ -f "$F/pr.$n" ]; then cat "$F/pr.$n"; else cat "$F/pr"; fi
+	;;
 *"/contents/apps/"*) cat "$F/entry" ;;
-"run download"*"--name report-"*) [ -f "$F/report.json" ] || exit 1; mkdir -p "$dir" && cp "$F/report.json" "$dir/report.json" ;;
-"run download"*"--name comment"*) [ -f "$F/report.md" ] || exit 1; mkdir -p "$dir" && cp "$F/report.md" "$dir/report.md" ;;
+"run download"*"--name report-"*) [ -f "$F/report.json" ] || exit 1; [ ! -e "$dir" ] || exit 9; mkdir -p "$dir" && cp "$F/report.json" "$dir/report.json" ;;
+"run download"*"--name comment"*) [ -f "$F/report.md" ] || exit 1; [ ! -e "$dir" ] || exit 9; mkdir -p "$dir" && cp "$F/report.md" "$dir/report.md" ;;
 "api --method POST repos/"*"/statuses/"*) printf '%s\n' "$all" > "$F/status" ;;
 "api repos/"*"/issues/"*"/comments"*) : ;;
 "pr comment"*) cp "$last" "$F/comment.md" ;;
@@ -546,24 +556,40 @@ CATALOG_GH=$T/gh.sh GH_FIX=$X
 export CATALOG_GH GH_FIX
 
 printf '[{"type":"pull_request","parameters":{"require_code_owner_review":true}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"checks","integration_id":15368},{"context":"board/decision","integration_id":424242}]}}]\n' > "$X/rules.json"
-passes "and GitHub holds main to the same rules: ready" python3 "$HERE/ready" --root "$R" --live tarikbc/zyperos-apps
+passes "and GitHub holds main to the same rules: ready" python3 -I "$HERE/ready" --root "$R" --live tarikbc/zyperos-apps
 printf '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"checks"},{"context":"board/decision"}]}}]\n' > "$X/rules.json"
 refuses "GitHub requires the two statuses from no app in particular: not ready" "from GitHub Actions: import rulesets/main.json" \
-	python3 "$HERE/ready" --root "$R" --live tarikbc/zyperos-apps
+	python3 -I "$HERE/ready" --root "$R" --live tarikbc/zyperos-apps
+# Code owners: every file has one but apps/
+grep -v '^\*' "$REPO/.github/CODEOWNERS" > "$R/.github/CODEOWNERS"
+refuses "a CODEOWNERS that lists what is owned and has no line for every file: not ready" 'does not start with an owner for every file' \
+	python3 -I "$HERE/ready" --root "$R"
+OLD=$T/owners-by-list
+mkdir -p "$OLD/.github" && cp "$R/.github/CODEOWNERS" "$OLD/.github/CODEOWNERS"
+{ cat "$REPO/.github/CODEOWNERS"; echo "/docs/"; } > "$R/.github/CODEOWNERS"
+refuses "a CODEOWNERS that takes the owner away from another folder than apps/: not ready" 'takes the owner away from /docs/' \
+	python3 -I "$HERE/ready" --root "$R"
+grep -v '^/apps/' "$REPO/.github/CODEOWNERS" > "$R/.github/CODEOWNERS"
+refuses "a CODEOWNERS that gives apps/ an owner: not ready (an entry is the Board's)" 'does not take the owner away from /apps/' \
+	python3 -I "$HERE/ready" --root "$R"
+cp "$REPO/.github/CODEOWNERS" "$R/.github/CODEOWNERS"
 
-# tools/verdict: what GitHub says the pull request changes decides whether
-# its run is believed
+# tools/verdict: what GitHub says the pull request changes, at one commit,
+# decides whether its run is believed
 HEAD_SHA=$(printf '%040d' 0 | tr 0 b)
+pr_is() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" main "$5" "${6:-}" > "$X/${7:-pr}"; }
 verdict() {
-	rm -f "$X/status" "$X/comment.md"
-	python3 "$HERE/verdict" --repo tarikbc/zyperos-apps --run 1 --head "$HEAD_SHA" --event pull_request \
-		--conclusion "${1:-success}" --path .github/workflows/pr.yml \
+	rm -f "$X/status" "$X/comment.md" "$X/asked"
+	python3 -I "$HERE/verdict" --repo tarikbc/zyperos-apps --run 1 --head "$HEAD_SHA" --event pull_request \
+		--conclusion "${1:-success}" --path .github/workflows/pr.yml --root "${2:-$REPO}" \
 		--run-url https://github.com/tarikbc/zyperos-apps/actions/runs/1 2>&1
 }
+is_failure() { grep -q 'state=failure' "$X/status" 2> /dev/null && ok "$1" || bad "$1"; }
 echo 7 > "$X/prs"
 cp "$ENTRY_KEPT" "$X/entry"
 cp "$D/report.json" "$X/report.json"
 cp "$D/report.md" "$X/report.md"
+pr_is open false "$HEAD_SHA" main 1
 printf 'added\tapps/%s/app.txt\t\n' "$ID" > "$X/files"
 out=$(verdict)
 if grep -q 'state=success' "$X/status" 2> /dev/null && grep -q 'context=checks' "$X/status" && grep -q '^## Hello Buttons' "$X/comment.md"; then
@@ -572,6 +598,7 @@ else
 	bad "a pull request that changes one app.txt, its run passed"
 fi
 under "$out"
+pr_is open false "$HEAD_SHA" main 2
 printf 'added\tapps/%s/app.txt\t\nmodified\t.github/workflows/pr.yml\t\n' "$ID" > "$X/files"
 out=$(verdict)
 if grep -q 'state=failure' "$X/status" 2> /dev/null && ! grep -q 'Hello Buttons' "$X/comment.md"; then
@@ -582,21 +609,62 @@ fi
 under "$out"
 printf 'added\tapps/%s/app.txt\t\nadded\t.github/workflows/mine.yml\t\n' "$ID" > "$X/files"
 out=$(verdict)
-grep -q 'state=failure' "$X/status" 2> /dev/null && ok "or with a workflow of its own added: checks failure" || bad "a pull request that adds a workflow"
+is_failure "or with a workflow of its own added: checks failure"
 under "$out"
+pr_is open false "$HEAD_SHA" main 1
 printf 'added\tapps/%s/app.txt\t\n' "$ID" > "$X/files"
 out=$(verdict failure)
-grep -q 'state=failure' "$X/status" 2> /dev/null && ok "a run that did not end well: checks failure" || bad "a run that did not end well"
+is_failure "a run that did not end well: checks failure"
 under "$out"
 sed 's/^commit .*/commit    cccccccccccccccccccccccccccccccccccccccc/' "$ENTRY_KEPT" > "$X/entry"
 out=$(verdict)
-grep -q 'state=failure' "$X/status" 2> /dev/null && ok "a report of another commit than the entry names: checks failure" || bad "a report of another commit"
+is_failure "a report of another commit than the entry names: checks failure"
 under "$out"
 cp "$ENTRY_KEPT" "$X/entry"
 sed 's/"passed": true/"passed": false/' "$D/report.json" > "$X/report.json"
 out=$(verdict)
-grep -q 'state=failure' "$X/status" 2> /dev/null && ok "a report that did not pass: checks failure" || bad "a report that did not pass"
+is_failure "a report that did not pass: checks failure"
 under "$out"
+cp "$D/report.json" "$X/report.json"
+
+# The list of files is whole, or nothing is taken from it
+pr_is open false "$HEAD_SHA" main 2
+out=$(verdict)
+is_failure "the pull request says it changes 2 files and GitHub lists 1: checks failure"
+under "$out"
+pr_is open false "$HEAD_SHA" main 3000
+out=$(verdict)
+is_failure "a pull request of 3000 files, more than GitHub lists: checks failure"
+under "$out"
+
+# The list is that commit's, or nothing is written
+pr_is open false "$HEAD_SHA" main 1
+pr_is open false "$(printf '%040d' 0 | tr 0 d)" main 1 "" pr.2
+out=$(verdict)
+rm -f "$X/pr.2"
+if [ ! -e "$X/status" ] && printf '%s' "$out" | grep -q 'nothing set'; then
+	ok "a push while the files were listed (the pull request ends at another commit after): no status at all"
+else
+	bad "a push while the files were listed"
+fi
+under "$out"
+pr_is open false "$(printf '%040d' 0 | tr 0 d)" main 1 "" pr.3
+out=$(verdict)
+rm -f "$X/pr.3"
+if [ ! -e "$X/status" ] && printf '%s' "$out" | grep -q 'nothing set'; then
+	ok "a push after the listing and before the status: no status at all"
+else
+	bad "a push after the listing and before the status"
+fi
+under "$out"
+pr_is open false "$HEAD_SHA" release-1 1
+out=$(verdict)
+is_failure "a pull request into another branch than the default one: checks failure"
+under "$out"
+
+# The catalog's own files: success only by a run that ended well, and only
+# for files that have an owner
+pr_is open false "$HEAD_SHA" main 1
 printf 'modified\ttools/report\t\n' > "$X/files"
 out=$(verdict)
 if grep -q 'state=success' "$X/status" 2> /dev/null && grep -q 'no app was checked' "$X/status" && [ ! -e "$X/comment.md" ]; then
@@ -605,19 +673,49 @@ else
 	bad "a pull request that changes the catalog's own files alone"
 fi
 under "$out"
+out=$(verdict failure)
+is_failure "the same, its run not ended well: checks failure"
+under "$out"
+printf 'added\tdocs/notes.md\t\n' > "$X/files"
+out=$(verdict success "$OLD")
+is_failure "a file no code owner owns (a CODEOWNERS with no line for every file): checks failure, not success by default"
+under "$out"
+out=$(verdict)
+grep -q 'state=success' "$X/status" 2> /dev/null && ok "the same file under this repository's CODEOWNERS, which owns every file: success" || bad "a new file under the catch-all"
+printf 'removed\tapps/%s/app.txt\t\n' "$ID" > "$X/files"
+out=$(verdict)
+grep -q 'state=success' "$X/status" 2> /dev/null && ok "an entry deleted, its run ended well: the app leaves, success" || bad "an entry deleted"
+under "$out"
+out=$(verdict failure)
+is_failure "an entry deleted, its run not ended well: checks failure"
+under "$out"
 
 # tools/reviewed, as the publish job runs it: the merged pull request's
 # report, believed only with main's own checks on it
-cp "$D/report.json" "$X/report.json"
 MERGE=$(git -C "$C" log -1 --format=%H -G '^commit ' -- "apps/$ID/app.txt")
+reviewed() {
+	rm -f "$X/asked"
+	python3 -I "$HERE/reviewed" --repo tarikbc/zyperos-apps --root "$C" "$D"
+}
 printf '[{"number": 7, "merged_at": "2026-12-22T00:00:00Z", "merge_commit_sha": "%s", "head": {"sha": "%s"}}]\n' "$MERGE" "$HEAD_SHA" > "$X/merged.json"
-printf '{"workflow_runs": [{"id": 1, "run_number": 3}]}\n' > "$X/runs.json"
+printf '{"workflow_runs": [{"id": 1, "run_number": 3, "conclusion": "success", "event": "pull_request", "path": ".github/workflows/pr.yml", "head_sha": "%s"}]}\n' "$HEAD_SHA" > "$X/runs.json"
 printf 'success\tgithub-actions[bot]\n' > "$X/statuses"
-passes "the publish job's question: the merged pull request's report, with main's checks on its commit" \
-	python3 "$HERE/reviewed" --repo tarikbc/zyperos-apps --root "$C" "$D"
+printf 'added\tapps/%s/app.txt\t\n' "$ID" > "$X/files"
+pr_is closed true "$HEAD_SHA" main 1 "$MERGE"
+passes "the publish job's question: the merged pull request changed this app.txt alone, and has main's checks on its commit" reviewed
 printf 'success\tsomebody\n' > "$X/statuses"
-refuses "a checks status that somebody else posted: the report is not believed" "is not believed" \
-	python3 "$HERE/reviewed" --repo tarikbc/zyperos-apps --root "$C" "$D"
+refuses "a checks status that somebody else posted: the report is not believed" "is not believed" reviewed
+printf 'success\tgithub-actions[bot]\n' > "$X/statuses"
+pr_is closed true "$HEAD_SHA" main 2 "$MERGE"
+printf 'added\tapps/%s/app.txt\t\nmodified\t.github/workflows/pr.yml\t\n' "$ID" > "$X/files"
+refuses "a merged pull request that also changed the workflow: its report is not believed" "did not change apps/$ID/app.txt alone" reviewed
+printf 'added\tapps/%s/app.txt\t\n' "$ID" > "$X/files"
+refuses "a merged pull request whose list of files is not whole" "the list is not whole" reviewed
+pr_is closed true "$HEAD_SHA" release-1 1 "$MERGE"
+refuses "a pull request merged into another branch than the default one" "is not the default branch" reviewed
+pr_is closed true "$HEAD_SHA" main 1 "$MERGE"
+printf '{"workflow_runs": [{"id": 1, "run_number": 3, "conclusion": "success", "event": "pull_request", "path": ".github/workflows/mine.yml", "head_sha": "%s"}]}\n' "$HEAD_SHA" > "$X/runs.json"
+refuses "a run that ended well, of another workflow than pr.yml" "has no run of its checks that ended well" reviewed
 
 echo "selftest: $FAILS failed"
 [ "$FAILS" -eq 0 ]
