@@ -24,17 +24,21 @@ token that may read pull requests and actions; nothing is written):
   A pull request that changed anything else could have changed the workflow
   that wrote its report.
 - Its last commit has a status `checks` that says success, set by GitHub
-  Actions' own account: the one tools/verdict posts from main, which a pull
-  request's job from a fork has no token to post.
-- A run of pr.yml for that commit, for a pull request, ended well, and its
-  artifact report-<id> is there. It is downloaded into a folder made for
-  this, outside the checkout, and read as a stranger's file.
+  Actions' own account (its login, its kind and its number, asked of GitHub):
+  the one tools/verdict posts from main, which a pull request's job from a
+  fork has no token to post. A job named `checks` is a check run, and is
+  never asked for.
+- The run that status links to is pr.yml's, for that commit, for a pull
+  request, ended well, and its artifact report-<id> is there. It is
+  downloaded into a folder made for this, outside the checkout, and read as
+  a stranger's file. This is how the ZyperOS Board reads the same report.
 
 BUILT_DIR is what tools/build-app left for the app now (out/<id>).
 """
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -77,10 +81,21 @@ def fetch_report(repo, commit, app_id, tmp):
     if kind != 'app' or changed != app_id:
         raise Refused('%s did not change apps/%s/app.txt alone: its report is not believed' % (of, app_id))
 
-    # Its status `checks`: the newest one, by GitHub Actions' own account
+    # Its status `checks`: the newest one, by GitHub Actions' own account,
+    # which is known by its login, its kind and its number, asked of GitHub
+    # now (a login alone is a name; the number is the account). It links to
+    # the run whose report is read, as the ZyperOS Board reads it.
+    _, out = gh('api', 'users/github-actions[bot]', '--jq', '[(.id | tostring), .login, .type] | @tsv')
+    bot = out.strip('\n').split('\t')
+    if len(bot) != 3 or not bot[0].isdigit() or bot[1:] != ['github-actions[bot]', 'Bot']:
+        raise Refused('GitHub did not say which account is GitHub Actions\' own')
     _, out = gh('api', 'repos/%s/commits/%s/statuses' % (repo, head), '--paginate', '--jq',
-                '.[] | select(.context == "checks") | [.state, .creator.login] | @tsv')
-    if out.split('\n')[0].split('\t') != ['success', 'github-actions[bot]']:
+                '.[] | select(.context == "checks") | [.state, .creator.login, .creator.type, '
+                '(.creator.id | tostring), (.target_url // "")] | @tsv')
+    said = out.split('\n')[0].split('\t')
+    linked = re.match(r'https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/actions/runs/([0-9]{1,18})\Z',
+                      said[4] if len(said) == 5 else '')
+    if said[:4] != ['success', bot[1], bot[2], bot[0]] or not linked or linked.group(1).lower() != repo.lower():
         raise Refused('%s has no `checks` status from main that says success at %s: its report is '
                       'not believed' % (of, head))
 
@@ -90,14 +105,16 @@ def fetch_report(repo, commit, app_id, tmp):
                 % (repo, WORKFLOW, head))
     try:
         runs = [r for r in json.loads(out)['workflow_runs']
-                if r.get('conclusion') == 'success' and r.get('head_sha') == head
+                if r.get('id') == int(linked.group(2))
+                and r.get('conclusion') == 'success' and r.get('head_sha') == head
                 and r.get('event') == 'pull_request' and r.get('path') == WORKFLOW_PATH
                 and isinstance(r.get('id'), int) and isinstance(r.get('run_number'), int)]
     except (ValueError, KeyError, TypeError, AttributeError):
         runs = []
     if not runs:
-        raise Refused('%s has no run of its checks that ended well for %s' % (of, head))
-    run = max(runs, key=lambda r: r['run_number'])
+        raise Refused('%s has no run of its checks that ended well for %s, of the number its `checks` '
+                      'status links to' % (of, head))
+    run = runs[0]
     into = os.path.join(tmp, 'report')
     gh('run', 'download', str(run['id']), '--repo', repo, '--name', 'report-%s' % app_id, '--dir', into)
     pulls.still(repo, number, head, facts, merged=True)

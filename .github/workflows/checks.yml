@@ -17,6 +17,11 @@
 # changes the catalog's own files gets success only when every file it
 # touches has a code owner.
 #
+# The status links to the run of pr.yml whose report was read, never to
+# this run: the ZyperOS Board reads the report from the run the status
+# names. The Board merges an app's pull request itself after its yes;
+# nothing here merges.
+#
 # What it may write: the commit's status and the pull request's comment. It
 # reads the other run's artifacts, as a stranger's files.
 name: checks
@@ -52,7 +57,6 @@ jobs:
           EVENT: ${{ github.event.workflow_run.event }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
-          RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
           python3 -I tools/verdict --repo "$GITHUB_REPOSITORY" --run "$RUN" --head "$HEAD" --event "$EVENT" \
-            --conclusion "$CONCLUSION" --path "$WORKFLOW_PATH" --run-url "$RUN_URL"
+            --conclusion "$CONCLUSION" --path "$WORKFLOW_PATH"

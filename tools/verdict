@@ -3,7 +3,7 @@
 """verdict: the status `checks` of a pull request, set from main.
 
     tools/verdict --repo OWNER/NAME --run ID --head SHA --event EVENT
-                  --conclusion WORD --path FILE --run-url URL [--root DIR]
+                  --conclusion WORD --path FILE [--root DIR]
 
 The checks of a pull request (.github/workflows/pr.yml) build and run a
 stranger's app, so they run with a token that only reads, and nothing they
@@ -112,7 +112,7 @@ def catalog_verdict(root, changes):
 
 def main():
     ap = argparse.ArgumentParser(add_help=False)
-    for name in ('--repo', '--run', '--head', '--event', '--conclusion', '--path', '--run-url', '--root'):
+    for name in ('--repo', '--run', '--head', '--event', '--conclusion', '--path', '--root'):
         ap.add_argument(name, default='')
     ap.add_argument('-h', '--help', action='store_true')
     a = ap.parse_args()
@@ -122,7 +122,10 @@ def main():
     if not re.match(r'[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\Z', a.repo) or not catalog.HEX40.match(a.head) \
             or not a.run.isdigit():
         raise Refused('a repository as OWNER/NAME, a run by its number, a commit by its full hash')
-    url = a.run_url if re.match(r'https://github\.com/[A-Za-z0-9._/-]+\Z', a.run_url) else ''
+    # The status's link is the run whose report was read, written here from
+    # the repository and the run's number and from nothing that was handed
+    # in: the ZyperOS Board reads the report from the run this names.
+    url = 'https://github.com/%s/actions/runs/%s' % (a.repo, a.run)
     root = os.path.abspath(a.root or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 
     _, out = gh('api', 'repos/%s/pulls?state=open&per_page=100' % a.repo, '--paginate', '--jq',
@@ -168,11 +171,9 @@ def main():
         except pulls.Moved as moved:
             print('verdict: %s: nothing set' % moved)
             return 0
-        args = ['api', '--method', 'POST', 'repos/%s/statuses/%s' % (a.repo, a.head), '-f', 'state=%s' % state,
-                '-f', 'context=checks', '-f', 'description=%s' % (why if len(why) <= 140 else why[:137] + '...')]
-        if url:
-            args += ['-f', 'target_url=%s' % url]
-        gh(*args)
+        gh('api', '--method', 'POST', 'repos/%s/statuses/%s' % (a.repo, a.head), '-f', 'state=%s' % state,
+           '-f', 'context=checks', '-f', 'description=%s' % (why if len(why) <= 140 else why[:137] + '...'),
+           '-f', 'target_url=%s' % url)
         print('verdict: #%d at %s: checks %s: %s' % (number, a.head[:12], state, why))
 
         # The comment: the run's own report only when the run was main's
@@ -191,7 +192,7 @@ def main():
             body = '## The checks: %s\n\n%s\n\n%s' % ('not passed' if state == 'failure' else 'passed',
                                                       why[:1].upper() + why[1:] + '.', body)
         body = body.replace(MARK, '') + '\n\n---\nThe checks of `%s`.%s\n\n%s\n' % (
-            a.head[:12], ' Their log and the pictures: %s' % url if url else '', MARK)
+            a.head[:12], ' Their log and the pictures: %s' % url, MARK)
         path = os.path.join(tmp, 'body.md')
         with open(path, 'w') as f:
             f.write(body)

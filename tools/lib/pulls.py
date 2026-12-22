@@ -29,7 +29,8 @@ import catalog
 from catalog import Refused
 
 MOST_FILES = 3000
-LETTER = {'added': 'A', 'copied': 'A', 'modified': 'M', 'changed': 'M', 'removed': 'D'}
+# The three ways the ZyperOS Board takes a file as listed, and no other
+LETTER = {'added': 'A', 'modified': 'M', 'removed': 'D'}
 FACTS = ('state', 'merged', 'head', 'base', 'default', 'files', 'merge')
 
 
