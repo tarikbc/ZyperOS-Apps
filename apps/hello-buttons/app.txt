@@ -1,0 +1,6 @@
+id        hello-buttons
+source    https://github.com/tarikbc/ZyperOS
+tag       v0.0.0
+commit    0000000000000000000000000000000000000000
+subdir    sdk/examples/hello-buttons
+tested    pixel2

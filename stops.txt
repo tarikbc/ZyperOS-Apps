@@ -1,0 +1,16 @@
+# Builds that must not start. The ZyperOS Board writes this file, when an app
+# is reported unsafe and ZyperBot or a maintainer stops it, and takes a line
+# out again with Undo. A change here is signed and published at once
+# (.github/workflows/stop.yml), with no 48 hours.
+#
+# One line an app:
+#
+#     <id> <build> <reason>
+#
+# That build and every older one do not start on a handheld that has read
+# the new list. The reason is what the handheld shows: one sentence, 120
+# characters at most, plain text. An app stopped again at a higher build has
+# its one line changed, not a second line. An example, which the tools read
+# past, as they read past every line that starts with "#":
+#
+#     moss-quest 9 It sent data it did not say it would.

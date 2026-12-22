@@ -1,0 +1,221 @@
+# ZyperOS apps
+
+The catalog of apps and games made for [ZyperOS](https://github.com/tarikbc/ZyperOS):
+what the store on a handheld lists, and where a maker sends an app.
+
+**Nothing here is live yet.** The store is not in a ZyperOS release, the
+catalog has published no list, and the parts below that are not built say
+so. The contract this follows is the firmware's
+[docs/apps.md](https://github.com/tarikbc/ZyperOS/blob/main/docs/apps.md).
+
+## What it is, if you make an app
+
+You make an app with the ZyperOS SDK and keep its source in a public git
+repository of your own, under an open license. You never upload a program
+here. You send one small text file that says where the source is and which
+commit to take. The catalog fetches that commit, builds it, checks it, and
+puts it in the store's list.
+
+So what a player installs is built from the source everybody can read, by a
+machine that is not yours and not mine. Anyone can build the same commit and
+get the same file, byte for byte.
+
+There is one catalog, and no money in it. Every app runs in a box on the
+handheld: it has its own folder, and what it asks for (rumble, the side
+lights, the internet, one folder of the card) the player sees before the
+install.
+
+## How to submit
+
+1. Make the app with the SDK
+   ([sdk/docs](https://github.com/tarikbc/ZyperOS/tree/main/sdk/docs)). Run it
+   on your computer as each shape of handheld (`zyper run --as pixel2`,
+   `--as smartpro`, `--as r36splus`), then on a real handheld in Developer
+   Mode (`zyper push`).
+2. Make `zyper check --strict` pass. It is most of what the catalog checks.
+3. Publish the source, and tag the version.
+4. Open a pull request here that adds one file, `apps/<id>/app.txt`:
+
+   ```
+   id        block-drop
+   source    https://git.example.org/kaori/block-drop
+   tag       v3.2.0
+   commit    3f1c9e0d2b7a4c58e6f1a9d0b2c3e4f5a6b7c8d9
+   subdir    .
+   tested    pixel2
+   ```
+
+   | Line | |
+   |---|---|
+   | `id` | The id in your `zyper.manifest`, and the folder's name. |
+   | `source` | Your repository: an `https://` address anyone can clone. |
+   | `tag` | The version's tag. |
+   | `commit` | The commit the tag points at, its full hash. The tag can move; the hash cannot. |
+   | `subdir` | The folder of the repository that holds `zyper.manifest`. `.` for its top. |
+   | `tested` | The handhelds you ran it on, by their ids, with a space between them. |
+
+   Everything else (the name, the version, the build number, what it asks
+   for, the license) is read from your `zyper.manifest` at that commit.
+   Two more lines exist, and neither is yours to add alone: `board`, the
+   number of your app's item on the ZyperOS Board, which the Board writes;
+   and `allow process-start`, for an app that has to start another program,
+   which a maintainer decides.
+   The pull request's form asks three things: which handheld you tested on,
+   what each permission is for, and how much of the app a language model
+   wrote.
+5. Read the report the checks leave on the pull request. Fix what it finds
+   in your repository, tag again, and push the new tag and commit to the
+   same pull request.
+
+An update is the same file with a new `tag` and `commit`, and a higher
+`build` in your manifest. One app a pull request.
+
+To take your app out, open a pull request that deletes `apps/<id>/`. It is
+no longer offered, and copies on handhelds keep working.
+
+## What is checked
+
+On every push to a pull request. A pull request's jobs have no secret and no
+token that can write; your code is built and run in a container with no
+network.
+
+| Check | | Tool |
+|---|---|---|
+| Entry | The file's lines. The id free, or your repository's already. The source an `https://` address of a public host. The commit a full hash. Nothing else in the pull request but that one file. | `tools/entry-check` |
+| Source | The tag points at the commit, and the commit can be fetched. | `tools/build-app` |
+| Build | From that commit, in the SDK's container, with no network, twice: both packs must be the same bytes. | `tools/build-app` |
+| Manifest, icon, pictures, program | `zyper check --strict`, on the source and on the pack. A build number higher than the one in the store. | `tools/build-app` |
+| Lint | No path outside the SDK's folders. No network call without `asks internet`. No other program started. An open license with its text. A pack of 100 MB at most. | `tools/lint-app` |
+| Start | In a ZyperOS release's QEMU image, in the box: a first picture within 20 s, pause and resume answered, quit within 2 s, memory under the manifest's `memory` line (256 MB with none). | `tools/start-test` |
+| Pictures of it | At 4:3, 16:9 and 1:1, from the build for a computer. | `tools/shots` |
+
+The report is one comment on the pull request (`tools/report`): the size,
+the API level, what the app asks for with what is new marked, the pictures,
+the lint's findings, and a link to your source's changes since the version
+in the store.
+
+You can run every tool on your own computer. Each says what it does with
+`--help`, and `tools/build-app` says how to name a compiler of your own.
+
+Not there yet:
+
+- **The SDK's container.** `sdk-image.txt` names it by its digest, and the
+  digest is a placeholder until the first image is built
+  (`.github/workflows/sdk-image.yml`, from `sdk/Dockerfile`). No app is
+  built here before that.
+- **The start.** No released QEMU image has the parts that start an app,
+  and the firmware's `tools/qemu-run.sh` has only started a VM on a Mac.
+  Until both are there the start is off (the repository variable
+  `CATALOG_START_TEST`), and the report says "skipped" and why, never
+  "passed".
+
+## How a decision is made
+
+A machine decides when it is sure, in the open, and a maintainer can undo
+it. Every decision is a row on the [ZyperOS Board](https://zyperos.com/board),
+with who made it and why.
+
+| Step | Who decides |
+|---|---|
+| A new app, a new version | The checks above, then ZyperBot, which reads the report, the manifest and your source's changes. It is in the store 48 hours after its yes. |
+| ZyperBot is not sure | A maintainer. |
+| A first use of `internet` by an app | A maintainer. |
+| A report that an app is unsafe | ZyperBot or a maintainer stops it at once. |
+
+Here that is one required status on the pull request, `board/decision`,
+which the Board sets: pending while it waits, and during the 48 hours; green
+when the app may go out. The checks' own status must be green too. A pull
+request merges only with both (`rulesets/main.json`), and a new push to it
+has no status yet, so it is decided again. Nothing in this repository
+approves an app.
+
+The merge publishes it (`.github/workflows/publish.yml`): the app is built
+again and must be the same bytes the report showed, the list is made, a job
+that sees only the list signs it, and the release that handhelds read gets
+the new list and the pack.
+
+Your app gets an item on the Board, in your name, when its first version is
+published. Bugs and ideas for it go there.
+
+## How to report an app
+
+If an app in the store does harm, lies about what it does, or is broken:
+
+- Post on its item on the [ZyperOS Board](https://zyperos.com/board), or with
+  Report a Bug on the handheld, which can name the app.
+- For something that should not be public yet, write to the address in the
+  firmware's
+  [SECURITY.md](https://github.com/tarikbc/ZyperOS/blob/main/SECURITY.md).
+
+An unsafe app is stopped at once, with no 48 hours: a line in `stops.txt`,
+signed and published within minutes (`.github/workflows/stop.yml`). A
+handheld that reads the new list does not start that build or an older one,
+says why, and offers the safe version or Remove. A handheld that is never on
+a network does not hear of it.
+
+An app that is broken, with no answer from its maker on its Board item in 14
+days, leaves the store. Copies on handhelds keep working.
+
+## What is in this repository
+
+```
+apps/<id>/app.txt     one entry an app
+stops.txt             builds that must not start; the Board writes it
+left.txt              apps that left; the Board writes it
+sdk-image.txt         the container apps are built in, and the ZyperOS it is from
+sdk/Dockerfile        that container
+tools/                the checks, the list and its signing; tools/selftest runs them all
+rulesets/main.json    main's rules, as GitHub imports them
+.github/workflows/    pr.yml, comment.yml, publish.yml, stop.yml, sdk-image.yml
+```
+
+No pack is kept here. The packs, the icons and the pictures are files of
+the catalog's releases, and the list names each by its size and SHA-256.
+
+### The list
+
+`apps-<level>.txt`, one for each API level, at
+`https://github.com/tarikbc/zyperos-apps/releases/latest/download/`, where a
+handheld's store looks. Its grammar is the firmware's
+([src/appcat.h](https://github.com/tarikbc/ZyperOS/blob/main/src/appcat.h)),
+and `tools/make-list` reads every list back with the firmware's own reader
+before it is signed. Its `seq` only grows: a handheld refuses a list older
+than the one it keeps, so an old list cannot hide a stop.
+
+`built.txt` beside it is the catalog's own note of what each offered app was
+built from. No handheld reads it.
+
+### The key
+
+Ed25519, the store's own and never System Update's. Its public half is in
+every ZyperOS image. Its private half is the secret `CATALOG_SIGNING_KEY` of
+this repository's protected environment `catalog`, and it is read by one
+job, `sign`, which gets a list's text and nothing else: no pack, no source,
+no picture, and no token that can write. `tools/sign-list` refuses to run in
+a pull request's job.
+
+## For a maintainer
+
+Once, when this repository goes up:
+
+1. Import `rulesets/main.json` (Settings, Rules, Rulesets, Import). Add the
+   Board's GitHub App to its bypass list, so it can write `stops.txt`,
+   `left.txt` and an entry's `board` line, and pin `board/decision` to that
+   app, so no other token's status counts.
+2. Make the environment `catalog`: deployments from `main` only, the secret
+   `CATALOG_SIGNING_KEY` (the text of the key `tools/catalog-key.sh new`
+   made, in the firmware). No reviewer: signing follows the approval.
+3. Run the workflow "SDK image", and put the digest it prints, with the
+   firmware's commit, in `sdk-image.txt` by pull request.
+4. For the first list only, set the repository variable
+   `CATALOG_FIRST_LIST` to `yes`, and remove it after the first release.
+   Without it, a list with nothing published before it is refused: a `seq`
+   that started again by mistake is a list every handheld would refuse.
+
+`tools/selftest` runs the whole path on one computer, with a key it makes
+for the run and no network: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+The catalog's own files are under [CC0 1.0](LICENSE): do what you like with
+them. Each app is under its own license, which its entry's source says.

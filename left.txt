@@ -1,0 +1,15 @@
+# Apps that left the store. The ZyperOS Board writes this file: when a maker
+# takes an app out (a pull request that deletes its entry), and when an app
+# is abandoned (broken, and no answer on its Board item in 14 days).
+#
+# One id a line:
+#
+#     <id>
+#
+# It is no longer offered, and copies on handhelds keep working and say No
+# longer in the store. Its id is never given to another app. An app comes
+# back by a maintainer's yes on the Board, which takes its line out first.
+# An example, which the tools read past, as they read past every line that
+# starts with "#":
+#
+#     dice-tray
