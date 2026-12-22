@@ -1,0 +1,398 @@
+#!/bin/sh
+# SPDX-License-Identifier: CC0-1.0
+# selftest: the catalog's tools, end to end, on one computer.
+#
+#     ZYPEROS_FIRMWARE=/path/to/ZyperOS tools/selftest [--keep]
+#
+# Everything it makes is in a folder of its own under $TMPDIR, removed at the
+# end (--keep leaves it and says where). It uses no network, publishes
+# nothing and writes nothing in the ZyperOS checkout. Its key is made for
+# this run by the firmware's tools/catalog-key.sh and is nobody's: no image
+# trusts it.
+#
+# The app is the SDK's own example, sdk/examples/hello-buttons in the
+# checkout, put in a repository this run makes, which stands in for its
+# maker's (build-app --local-source, which only this test may use): the tag
+# is asked, the commit fetched and the folder taken as from any repository,
+# without the network.
+#
+#  1. An entry: its fields, a pull request's diff (an app, an app leaving,
+#     the catalog's own files, and the mix that is refused).
+#  2. `zyper check` on the source, on this computer.
+#  3. The pack, built twice in a container and compared. The SDK's own image
+#     is not built yet, so this takes a compiler for the handhelds where it
+#     finds one: the image and the volume ZyperOS's own images are built
+#     with on my Mac (plastron-builder, plastron-work; SELFTEST_IMAGE,
+#     SELFTEST_VOLUME and SELFTEST_TOOLCHAIN name others). With none, it
+#     takes a pack built before ($SELFTEST_PACK) and says the build was not
+#     tried.
+#  4. The lint, and a source that opens a socket refused by it.
+#  5. The start test against a stand-in for qemu-run.sh whose image has no
+#     zyapp, as every released image is today: skipped, with its line.
+#  6. Pictures at the three shapes, from the build for this computer.
+#  7. The report, as Markdown and as JSON.
+#  8. The list, read back by the firmware's reader; signed; verified.
+#  9. What must be refused: a changed byte in a signed list, a pack that is
+#     not the one the report showed, a signature asked for in a pull
+#     request's job, a list that is not newer than the published one.
+# 10. A stop line: the next list has seq 2 and the handheld's reader says
+#     the record is stopped. An entry removed: a left line. And the kept
+#     copy on a card: the newer list kept, the older one refused after it.
+#
+# A line for each thing, "ok" or "FAIL", with the tools' own lines under it.
+# It ends with 1 when anything failed.
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/.." && pwd)
+FW=${ZYPEROS_FIRMWARE:-}
+KEEP=
+case ${1:-} in
+--keep) KEEP=1 ;;
+-h | --help)
+	awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "$0"
+	exit 0
+	;;
+esac
+[ -f "$FW/sdk/bin/zyper" ] && [ -f "$FW/tools/catalog-key.sh" ] || {
+	echo "selftest: set ZYPEROS_FIRMWARE to a ZyperOS checkout that has sdk/ and tools/catalog-key.sh" >&2
+	exit 2
+}
+FW=$(cd "$FW" && pwd)
+
+# Nothing of a job this may run in, and no window: the app runs with SDL's
+# dummy drivers
+unset GITHUB_EVENT_NAME GITHUB_REF GITHUB_HEAD_REF CATALOG_SIGNING_KEY ZYPEROS_CATALOG_KEY CATALOG_SDK_IMAGE \
+	CATALOG_SDK_DOCKER_ARGS
+CATALOG_SELFTEST=1 ZYPEROS_FIRMWARE=$FW ZYPEROS_HEADLESS=1 SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software \
+	SDL_AUDIODRIVER=dummy
+export CATALOG_SELFTEST ZYPEROS_FIRMWARE ZYPEROS_HEADLESS SDL_VIDEODRIVER SDL_RENDER_DRIVER SDL_AUDIODRIVER
+
+T=$(mktemp -d "${TMPDIR:-/tmp}/catalog-selftest.XXXXXX") || exit 1
+T=$(cd "$T" && pwd -P)
+if [ -n "$KEEP" ]; then
+	trap 'echo "selftest: kept $T"' EXIT
+else
+	trap 'chmod -R u+w "$T" 2> /dev/null; rm -rf "$T"' EXIT
+fi
+ZYPEROS_CATALOG_KEYS=$T/keys ZYPEROS_UPDATE_KEYS=$T/no-update-keys ZYPER_SDK_BUILD=$T/sdk
+export ZYPEROS_CATALOG_KEYS ZYPEROS_UPDATE_KEYS ZYPER_SDK_BUILD
+
+FAILS=0
+under() { printf '%s\n' "$1" | sed 's/^/         /'; }
+ok() { printf '  ok   %s\n' "$1"; }
+bad() {
+	printf '  FAIL %s\n' "$1"
+	FAILS=$((FAILS + 1))
+}
+# passes WHAT COMMAND...: the command ends well; its lines go under WHAT
+passes() {
+	what=$1
+	shift
+	if out=$("$@" 2>&1); then ok "$what"; else bad "$what"; fi
+	[ -z "$out" ] || under "$out"
+}
+# refuses WHAT WORDS COMMAND...: the command fails, and says WORDS
+refuses() {
+	what=$1 words=$2
+	shift 2
+	if out=$("$@" 2>&1); then
+		bad "$what (it was not refused)"
+	else
+		case $out in
+		*"$words"*) ok "$what" ;;
+		*) bad "$what (refused for another reason)" ;;
+		esac
+	fi
+	[ -z "$out" ] || under "$(printf '%s\n' "$out" | sed -n '$p')"
+}
+part() { printf '%s\n' "$1"; }
+
+APP=$FW/sdk/examples/hello-buttons
+ID=hello-buttons
+G0="git -c user.name=selftest -c user.email=selftest@invalid"
+# The example as a maker's repository would hold it: a repository of this
+# run's own, the folder where the entry's subdir says, the entry's tag on it
+U=$T/upstream
+SUBDIR=$(sed -n 's/^subdir  *//p' "$REPO/apps/$ID/app.txt")
+TAG=$(sed -n 's/^tag  *//p' "$REPO/apps/$ID/app.txt")
+mkdir -p "$U/$(dirname "$SUBDIR")"
+cp -RP "$APP" "$U/$SUBDIR"
+git -C "$U" init -q -b main
+$G0 -C "$U" add -A > /dev/null
+$G0 -C "$U" commit -q -m "the example"
+$G0 -C "$U" tag -a "$TAG" -m "$TAG"
+COMMIT=$(git -C "$U" rev-parse HEAD)
+
+# A catalog of its own: this repository's files, and the entry with that commit
+C=$T/catalog
+mkdir -p "$C/apps/$ID" "$T/out" "$T/list1" "$T/list2" "$T/list3" "$T/published"
+cp "$REPO/stops.txt" "$REPO/left.txt" "$REPO/sdk-image.txt" "$C/"
+git -C "$C" init -q -b main
+git -C "$C" -c user.name=selftest -c user.email=selftest@invalid add -A > /dev/null
+git -C "$C" -c user.name=selftest -c user.email=selftest@invalid commit -q -m "an empty catalog"
+sed "s/^commit .*/commit    $COMMIT/" "$REPO/apps/$ID/app.txt" > "$C/apps/$ID/app.txt"
+ENTRY=$C/apps/$ID/app.txt
+git -C "$C" -c user.name=selftest -c user.email=selftest@invalid add -A > /dev/null
+git -C "$C" -c user.name=selftest -c user.email=selftest@invalid commit -q -m "$ID"
+
+# ---- 1 ----
+part "1. the entry"
+passes "an entry's fields, and handhelds the SDK knows" \
+	python3 "$HERE/entry-check" --root "$C" --firmware "$FW" "$ENTRY"
+passes "a pull request that adds one app.txt: kind app" \
+	python3 "$HERE/entry-check" --root "$C" --base HEAD~1
+echo "more" >> "$C/stops.txt"
+git -C "$C" -c user.name=selftest -c user.email=selftest@invalid commit -q -a -m "and the catalog's own file"
+refuses "a pull request that changes an app and the catalog's own files" "one or the other" \
+	python3 "$HERE/entry-check" --root "$C" --base HEAD~2
+git -C "$C" reset -q --hard HEAD~1
+G="git -C $C -c user.name=selftest -c user.email=selftest@invalid"
+echo "# more" >> "$C/stops.txt"
+$G commit -q -a -m "the catalog's own file alone"
+out=$(python3 "$HERE/entry-check" --root "$C" --base HEAD~1 2>&1)
+case $out in "kind catalog"*) ok "a pull request that changes the catalog's own files alone: kind catalog, no app checked" ;; *) bad "kind catalog" ;; esac
+under "$out"
+git -C "$C" reset -q --hard HEAD~1
+$G rm -q -r "apps/$ID"
+$G commit -q -m "$ID leaves"
+out=$(python3 "$HERE/entry-check" --root "$C" --base HEAD~1 2>&1)
+case $out in "kind leave"*) ok "a pull request that deletes an entry: kind leave" ;; *) bad "kind leave" ;; esac
+under "$out"
+git -C "$C" reset -q --hard HEAD~1
+sed 's/^commit .*/commit    abc123/' "$ENTRY" > "$T/short.txt"
+mkdir -p "$T/short/$ID" && mv "$T/short.txt" "$T/short/$ID/app.txt"
+refuses "a commit that is not a full hash" "not a full hash" \
+	python3 "$HERE/entry-check" --root "$C" "$T/short/$ID/app.txt"
+sed 's|^source .*|source    http://192.168.1.4/me/app|' "$ENTRY" > "$T/short/$ID/app.txt"
+refuses "a source that is not https" "not an https:// address" \
+	python3 "$HERE/entry-check" --root "$C" "$T/short/$ID/app.txt"
+
+# ---- 2 ----
+part "2. zyper check, on this computer"
+cp -RP "$APP" "$T/host-src"
+passes "zyper check on the source (its warnings are the catalog's refusals)" \
+	sh "$FW/sdk/bin/zyper" check "$T/host-src"
+
+# ---- 3 ----
+part "3. the pack"
+IMAGE=${SELFTEST_IMAGE:-plastron-builder:latest}
+VOLUME=${SELFTEST_VOLUME:-plastron-work}
+O=${SELFTEST_TOOLCHAIN:-/work/release-output-pixel2}
+BUILT_HERE=
+if command -v docker > /dev/null 2>&1 && docker image inspect "$IMAGE" > /dev/null 2>&1 &&
+	docker volume inspect "$VOLUME" > /dev/null 2>&1; then
+	CATALOG_SDK_IMAGE=$IMAGE
+	CATALOG_SDK_DOCKER_ARGS="-v $VOLUME:/work:ro -v $FW:/opt/zyperos:ro -e ZYPER_CC=$O/host/bin/aarch64-buildroot-linux-gnu-gcc -e ZYPER_SYSROOT=$O/host/aarch64-buildroot-linux-gnu/sysroot -e ZYPER_MKSQUASHFS=$O/host/bin/mksquashfs -e ZYPER_UNSQUASHFS=$O/host/bin/unsquashfs"
+	export CATALOG_SDK_IMAGE CATALOG_SDK_DOCKER_ARGS
+	passes "the tag asked, the commit fetched; built twice in $IMAGE with no network, the two packs the same bytes" \
+		sh "$HERE/build-app" --root "$C" --out "$T/out" --local-source "$U" --warnings "$ENTRY"
+	[ -f "$T/out/$ID/pack.txt" ] && BUILT_HERE=1
+	# The maker moves the tag after the pull request: the entry no longer matches
+	echo "later" > "$U/later.txt"
+	$G0 -C "$U" add -A > /dev/null
+	$G0 -C "$U" commit -q -m "later"
+	$G0 -C "$U" tag -f -a "$TAG" -m "$TAG, moved" > /dev/null
+	refuses "a tag moved to another commit: nothing fetched, nothing built" "and the entry's commit is" \
+		sh "$HERE/build-app" --root "$C" --out "$T/out-refused" --local-source "$U" --warnings "$ENTRY"
+	mkdir -p "$T/withbuild/$ID" "$T/built-in/app/build"
+	cp -RP "$APP/." "$T/built-in/app/" && echo x > "$T/built-in/app/build/x"
+	git -C "$T/built-in" init -q -b main
+	$G0 -C "$T/built-in" add -A -f > /dev/null
+	$G0 -C "$T/built-in" commit -q -m "with its build folder"
+	$G0 -C "$T/built-in" tag "$TAG"
+	sed -e "s/^commit .*/commit    $(git -C "$T/built-in" rev-parse HEAD)/" -e 's/^subdir .*/subdir    app/' "$ENTRY" > "$T/withbuild/$ID/app.txt"
+	mv "$C/apps/$ID" "$T/entry-aside"
+	refuses "a source that brings its own build folder" "a pack is built from source" \
+		sh "$HERE/build-app" --root "$C" --out "$T/out-refused" --local-source "$T/built-in" --warnings "$T/withbuild/$ID/app.txt"
+	mv "$T/entry-aside" "$C/apps/$ID"
+	unset CATALOG_SDK_IMAGE CATALOG_SDK_DOCKER_ARGS
+fi
+if [ -z "$BUILT_HERE" ]; then
+	# No compiler for the handhelds here: a pack built before, laid out as
+	# build-app leaves one, and said to be that
+	PACK=${SELFTEST_PACK:-}
+	if [ -f "$PACK" ]; then
+		D=$T/out/$ID
+		rm -rf "$D" && mkdir -p "$D/device"
+		BUILD=$(sed -n 's/^build //p' "$APP/zyper.manifest")
+		cp "$PACK" "$D/$ID-$BUILD.zyper"
+		cp -RP "$APP" "$D/src"
+		cp "$APP/zyper.manifest" "$APP/icon.png" "$D/"
+		SIZE=$(wc -c < "$PACK" | tr -d ' ')
+		SUM=$(shasum -a 256 "$PACK" | cut -d' ' -f1)
+		printf 'id %s\nbuild %s\nfile %s\nsize %s\non-card %s\nsha256 %s\ntwice not-built-here\ncommit %s\nimage none\nsource local\nstrict no\n' \
+			"$ID" "$BUILD" "$ID-$BUILD.zyper" "$SIZE" "$SIZE" "$SUM" "$COMMIT" > "$D/pack.txt"
+		python3 "$HERE/entry-check" --root "$C" --manifest "$D/zyper.manifest" --facts "$D/entry.txt" "$ENTRY" > /dev/null
+		ok "NOT BUILT HERE (no docker, or no $IMAGE with $VOLUME): the pack is $PACK, built before"
+	else
+		bad "no compiler for the handhelds here, and no pack at \$SELFTEST_PACK: nothing to list"
+	fi
+fi
+D=$T/out/$ID
+
+# ---- 4 ----
+part "4. the lint"
+passes "the app as it is" python3 "$HERE/lint-app" --firmware "$FW" "$ENTRY" "$D"
+mkdir -p "$T/net" && cp -RP "$D/." "$T/net/"
+printf '#include <sys/socket.h>\nint phone_home(void) { return socket(2, 1, 0); /* connect("/dev/null") in a comment is no call */ }\nconst char *SAVES = "/mnt/SDCARD/Saves";\nint more(void) { return system("ls"); }\n' > "$T/net/src/net.c"
+out=$(python3 "$HERE/lint-app" --firmware "$FW" --out "$T/net.txt" "$ENTRY" "$T/net" 2>&1)
+if [ $? -ne 0 ] && grep -q 'refused: network: net.c:2: it calls socket()' "$T/net.txt" &&
+	grep -q 'refused: network: net.c:1: it includes <sys/socket.h>' "$T/net.txt" &&
+	grep -q 'refused: paths: net.c:3' "$T/net.txt" && grep -q 'refused: process: net.c:4: it calls system()' "$T/net.txt" &&
+	! grep -q 'connect' "$T/net.txt"; then
+	ok "a source with a socket, a card path and system(): each refused, and a word in a comment is no call"
+else
+	bad "a source with a socket, a card path and system()"
+fi
+under "$out"
+
+# ---- 5 ----
+part "5. the start test"
+cat > "$T/qemu-run.sh" << 'EOF'
+#!/bin/sh
+# A stand-in for the ZyperOS checkout's tools/qemu-run.sh: a VM that starts,
+# whose image has no zyapp, as every released image so far
+case $1 in
+start | kill) exit 0 ;;
+ssh)
+	case "$*" in
+	*"/usr/lib/zyperos/zyapp ]"*) exit 1 ;;
+	*VERSION_ID*) echo 1.1.2 ;;
+	esac
+	exit 0
+	;;
+*) exit 1 ;;
+esac
+EOF
+out=$(CATALOG_QEMU_RUN=$T/qemu-run.sh sh "$HERE/start-test" "$D" 2>&1)
+if [ $? -eq 0 ] && grep -q '^result skipped' "$D/start.txt"; then
+	ok "an image with no zyapp (a stand-in for qemu-run.sh): skipped, and said"
+else
+	bad "an image with no zyapp: skipped, and said"
+fi
+under "$out"
+
+# ---- 6 ----
+part "6. pictures of it"
+passes "4:3, 16:9 and 1:1 from the build for this computer, as PNG" sh "$HERE/shots" --local "$D"
+
+# ---- 7 ----
+part "7. the report"
+passes "report.md and report.json" python3 "$HERE/report" "$ENTRY" "$D"
+if python3 - "$D/report.json" << 'EOF'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r['report'] == 1 and r['id'] == 'hello-buttons' and r['pack']['sha256'] and r['published'] is None
+assert [a['what'] for a in r['asks']] == ['rumble'] and r['asks'][0]['new'] is True
+assert r['checks']['start'] == 'skipped' and 'start-skipped' in r['flags'] and 'new-app' in r['flags']
+assert len([p for p in r['pictures'] if p['file']]) == 3
+EOF
+then ok "the JSON: a new app, rumble marked new, three pictures, the start skipped and flagged"; else bad "the JSON's facts"; fi
+[ ! -f "$D/report.md" ] || under "$(sed -n '1,12p' "$D/report.md")"
+mkdir -p "$T/failed" && echo "build-app: $ID does not build (the lines above are zyper's)" > "$T/failed/build.log"
+out=$(python3 "$HERE/report" "$ENTRY" "$T/failed" 2>&1)
+if grep -q '"passed": false' "$T/failed/report.json" 2> /dev/null && grep -q 'The build did not pass' "$T/failed/report.md"; then
+	ok "an app whose build failed: a report that says so, and does not pass"
+else
+	bad "an app whose build failed: a report that says so"
+fi
+under "$out"
+
+# ---- 8 ----
+part "8. the list"
+passes "the firmware's appcat-check, built by the firmware's own rule" \
+	sh "$HERE/appcat-check-build" "$FW" "$T/fw"
+AC=$T/fw/build-native/appcat-check
+passes "a key for this run (tools/catalog-key.sh new)" sh "$FW/tools/catalog-key.sh" new "$T/key.pem"
+refuses "a list with nothing published before it, and no --first" "--first was not said" \
+	python3 "$HERE/make-list" --root "$C" --packs "$T/out" --level 1 --out "$T/list1" --firmware "$FW" \
+	--appcat-check "$AC" --trying
+refuses "a pack built for trying, without the selftest's word" "is never listed" \
+	python3 "$HERE/make-list" --root "$C" --packs "$T/out" --level 1 --out "$T/list1" --firmware "$FW" \
+	--appcat-check "$AC" --first
+passes "the first list: seq 1, read back by the firmware's reader" \
+	python3 "$HERE/make-list" --root "$C" --packs "$T/out" --level 1 --out "$T/list1" --firmware "$FW" \
+	--appcat-check "$AC" --first --trying
+[ ! -f "$T/list1/apps-1.txt" ] || under "$(cat "$T/list1/apps-1.txt")"
+ZYPEROS_CATALOG_KEY=$T/key.pem
+export ZYPEROS_CATALOG_KEY
+passes "signed, verified, and read by the firmware's reader" \
+	sh "$HERE/sign-list" --appcat-check "$AC" "$T/list1/apps-1.txt" "$T/published/apps-1.txt"
+unset ZYPEROS_CATALOG_KEY
+cp "$T/list1/built.txt" "$T/published/built.txt" 2> /dev/null
+passes "the firmware's appcat-check on the signed list" "$AC" "$T/published/apps-1.txt" "$T/keys" 1
+passes "the release's files, each as the signed list names it" \
+	python3 "$HERE/release-files" --keys "$T/keys" --firmware "$FW" --assets "$T/list1/assets.txt" \
+	"$T/release" "$T/published/apps-1.txt"
+[ ! -d "$T/release" ] || under "$(ls "$T/release" | tr '\n' ' ')"
+cp "$T/list1/files/$ID-1.zyper" "$T/pack.keep"
+printf 'x' >> "$T/list1/files/$ID-1.zyper"
+refuses "a pack changed after the list was signed: not laid out for the release" "is not the file the signed list names" \
+	python3 "$HERE/release-files" --keys "$T/keys" --firmware "$FW" --assets "$T/list1/assets.txt" \
+	"$T/release2" "$T/published/apps-1.txt"
+mv "$T/pack.keep" "$T/list1/files/$ID-1.zyper"
+
+# ---- 9 ----
+part "9. what must be refused"
+python3 - "$T/published/apps-1.txt" "$T/changed.txt" << 'EOF'
+import sys
+data = bytearray(open(sys.argv[1], 'rb').read())
+at = data.index(b'name Hello') + 5
+data[at] ^= 0x20                     # "Hello" to "hello": one bit of one byte
+open(sys.argv[2], 'wb').write(data)
+EOF
+refuses "one changed byte in the signed list: the firmware's reader" "does not match" "$AC" "$T/changed.txt" "$T/keys" 1
+passes "the pack is the one the report showed" python3 "$HERE/reviewed" --report "$D/report.json" "$D"
+sed 's/"sha256": "[0-9a-f]\{8\}/"sha256": "00000000/' "$D/report.json" > "$T/other-report.json"
+refuses "a pack that is not the one the report showed" "what was reviewed is not what was built" \
+	python3 "$HERE/reviewed" --report "$T/other-report.json" "$D"
+refuses "a signature asked for in a pull request's job" "nothing is signed here" \
+	env GITHUB_EVENT_NAME=pull_request ZYPEROS_CATALOG_KEY="$T/key.pem" \
+	sh "$HERE/sign-list" "$T/list1/apps-1.txt" "$T/never.txt"
+refuses "a list that is not newer than the published one" "is not signed" \
+	env ZYPEROS_CATALOG_KEY="$T/key.pem" \
+	sh "$HERE/sign-list" --published "$T/published/apps-1.txt" "$T/list1/apps-1.txt" "$T/never.txt"
+[ ! -e "$T/never.txt" ] && ok "and neither left a signed file" || bad "a refused signing left a file"
+mkdir -p "$T/taken/$ID"
+sed 's|^source .*|source    https://codeberg.org/someone/else|' "$ENTRY" > "$T/taken/$ID/app.txt"
+mv "$C/apps/$ID" "$T/entry-aside"
+refuses "the id of a published app, from another repository" "is taken" \
+	python3 "$HERE/entry-check" --root "$C" --published "$T/published/apps-1.txt" "$T/taken/$ID/app.txt"
+mv "$T/entry-aside" "$C/apps/$ID"
+
+# ---- 10 ----
+part "10. a stop, an app that left, and the kept copy"
+P=$T/fw/build-native/listprobe
+printf 'include Makefile\nbuild-native/listprobe: %s $(APPCAT_SRC)\n\t$(CC) -std=gnu11 -D_GNU_SOURCE -O1 -Isrc $$(pkg-config --cflags libcrypto) -o $@ %s $(APPCAT_SRC) $$(pkg-config --libs libcrypto)\n' \
+	"$HERE/lib/listprobe.c" "$HERE/lib/listprobe.c" > "$T/fw/probe.mk"
+passes "the handheld's reader, built from the checkout's src/appcat.c and src/signed" \
+	make -s -C "$T/fw" -f probe.mk build-native/listprobe
+passes "list 1, as a handheld reads it: offered" "$P" "$T/published/apps-1.txt" "$T/keys" 1
+echo "$ID 1 It sent data it did not say it would." >> "$C/stops.txt"
+# Nothing is built this time: the record is carried from the published list
+passes "a stop line in stops.txt: the next list, seq 2, its record carried as it was signed" \
+	python3 "$HERE/make-list" --root "$C" --level 1 --out "$T/list2" --firmware "$FW" --published-only \
+	--appcat-check "$AC" --published "$T/published/apps-1.txt" --published-built "$T/published/built.txt"
+passes "signed with the key as the protected environment gives it (its text), against the published list" \
+	env CATALOG_SIGNING_KEY="$(cat "$T/key.pem")" \
+	sh "$HERE/sign-list" --published "$T/published/apps-1.txt" --appcat-check "$AC" "$T/list2/apps-1.txt" "$T/list2/signed.txt"
+out=$("$P" "$T/list2/signed.txt" "$T/keys" 1 2>&1)
+case $out in
+*"app $ID 1 stopped"*"stop $ID 1 It sent data"*) ok "list 2, as a handheld reads it: the record is stopped, with its reason" ;;
+*) bad "list 2, as a handheld reads it: the record is stopped" ;;
+esac
+under "$out"
+mkdir -p "$T/card/Apps"
+passes "a card keeps list 2 (the firmware's appcat_keep)" "$P" "$T/list2/signed.txt" "$T/keys" 1 keep "$T/card/Apps/.store"
+refuses "the same card, given list 1 after it: an older list cannot hide the stop" "is lower than the kept list's" \
+	"$P" "$T/published/apps-1.txt" "$T/keys" 1 keep "$T/card/Apps/.store"
+rm -rf "$C/apps/$ID"
+passes "the entry removed: the next list has no record of it and a left line" \
+	python3 "$HERE/make-list" --root "$C" --packs "$T/no-packs" --level 1 --out "$T/list3" --firmware "$FW" \
+	--appcat-check "$AC" --published "$T/list2/signed.txt" --published-built "$T/list2/built.txt"
+[ ! -f "$T/list3/apps-1.txt" ] || under "$(cat "$T/list3/apps-1.txt")"
+grep -q "^left $ID\$" "$T/list3/apps-1.txt" 2> /dev/null && ok "left $ID" || bad "no left line"
+
+echo "selftest: $FAILS failed"
+[ "$FAILS" -eq 0 ]
