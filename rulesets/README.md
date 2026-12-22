@@ -17,7 +17,7 @@ than one that publishes nothing.
 | `checks`, from GitHub Actions (integration 15368) | Set by `tools/verdict` from `main` (`.github/workflows/checks.yml`): the entry, the build, the lint, the start, the pictures, for a pull request that changes one `app.txt` and nothing else. |
 | `board/decision`, from the Board's app | The ZyperOS Board's yes. The Board sets it on the pull request's last commit: pending while ZyperBot or a maintainer decides and during the 48 hours after a yes, green when the app may go out, red for a no. A new push has no status, so it is decided again. |
 | A code owner's review | `.github/CODEOWNERS` gives every file an owner, a new file and a new folder too, and takes the owner away from `apps/` alone. A pull request that changes anything but an app's entry does not merge without the owner's review. An entry has no owner: the Board decides it. |
-| The branch up to date before a merge | The checks ran against the list and the entries as they are now. |
+| The branch need not be up to date before a merge | The Board merges, and it cannot update a maker's branch. With the rule on, every merge would leave each other open pull request behind `main`, its maker would have to push, and a push is decided again from the start, 48 hours and all. Nothing is lost by it: an app's pull request changes one file that no other app's does, and the publish job builds what was merged again and holds it to the report. |
 | No force push, no deletion | The history of who was offered what stays. |
 
 ## Who can set a required status
@@ -49,9 +49,25 @@ stand against that, and none of them is the pin:
    code owner's review, and `tools/verdict` fails it when it also changes an
    app.
 3. The Board gives `board/decision` only for a commit whose `checks` is a
-   commit status (not a job's check run) by `github-actions[bot]` that says
-   success. The publish job asks the same of the merged pull request
-   (`tools/reviewed`) before it lists a pack.
+   commit status (not a job's check run) that says success, by GitHub
+   Actions' own account: its login, its kind and its number. The publish
+   job asks the same of the merged pull request (`tools/reviewed`) before
+   it lists a pack.
+
+## Who merges
+
+The Board. After its yes it merges the pull request itself, by squash, at
+the commit it reviewed: GitHub refuses the merge of a pull request that
+moved. No workflow here merges anything, and a maintainer does not merge
+an app's pull request by hand. The Board's GitHub App needs no bypass for
+that: both statuses are green by then, and an entry has no code owner. It
+needs the bypass for what it writes straight to `main`.
+
+What the Board asks GitHub before its yes, and again before the merge, is
+what `tools/verdict` and `tools/reviewed` ask here (`tools/lib/pulls.py`):
+the pull request open, into `main`, still at the commit reviewed, one entry
+changed by a list that is whole, and `checks` green as a commit status by
+GitHub Actions' own account, linked to the run whose report it reads.
 
 ## To set by hand, after the import
 

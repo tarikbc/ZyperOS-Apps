@@ -19,6 +19,12 @@ What saves a round:
   compares builds, never versions.
 - Put one to five pictures in `shots/` (640 x 480 or 1024 x 768). The store
   shows them.
+- Ask for the least that does the work. One `folder`, or the folder picker,
+  before the whole card (`asks card`): a maintainer decides every version
+  of an app that asks for the card, and asks why less is not enough.
+- Nobody merges your pull request by hand. The ZyperOS Board does, 48 hours
+  after its yes, at the commit it reviewed. A push after the yes starts
+  the decision again.
 - The build has no network. What your app needs is in its source at that
   commit: no download in a build step, no submodule.
 - The same source must make the same pack twice. A date, a random number or

@@ -21,9 +21,23 @@ machine that is not yours and not mine. Anyone can build the same commit and
 get the same file, byte for byte.
 
 There is one catalog, and no money in it. Every app runs in a box on the
-handheld: it has its own folder, and what it asks for (rumble, the side
-lights, the internet, one folder of the card) the player sees before the
-install.
+handheld: it has its own folder, and what it asks for the player sees
+before the install, with your reason beside it.
+
+| In `zyper.manifest` | What the app gets | |
+|---|---|---|
+| `asks rumble` | The motor. | |
+| `asks lights` | The side lights. | |
+| `asks internet` | The network. | A maintainer decides an app's first use of it. |
+| `folder Books` | One folder at the top of the card, the player's own. | |
+| the folder picker | The folders the player picks, one at a time. No line in the manifest. | |
+| `asks card` | The whole card: the player's folders on it, to read and to write. The system's own folders stay hidden or read only. | **A maintainer decides every version**, new or not. |
+
+`asks card` is the most an app can ask for, and it is for an app that
+cannot do its work with less: a file manager. An app with books, pictures
+or saves of its own names one `folder`, or asks for the folder picker. If
+yours asks for the whole card, say in the pull request why one folder or
+the picker is not enough.
 
 ## How to submit
 
@@ -101,8 +115,9 @@ Not there yet:
 
 - **The SDK's container.** `sdk-image.txt` names it by its digest, and the
   digest is a placeholder until the first image is built
-  (`.github/workflows/sdk-image.yml`, from `sdk/Dockerfile`). No app is
-  built here before that.
+  (`.github/workflows/sdk-image.yml`, from `sdk/Dockerfile`). It is made
+  from the handhelds' own toolchain, one file of a ZyperOS release, which
+  no release carries yet. No app is built here before that.
 - **The start.** No released QEMU image has the parts that start an app,
   and the firmware's `tools/qemu-run.sh` has only started a VM on a Mac.
   Until both are there the start is off (the repository variable
@@ -117,10 +132,13 @@ with who made it and why.
 
 | Step | Who decides |
 |---|---|
-| A new app, a new version | The checks above, then ZyperBot, which reads the report, the manifest and your source's changes. It is in the store 48 hours after its yes. |
+| A new app, a new version | The checks above, then ZyperBot, which reads the report's facts and a summary of your source's changes. It is in the store 48 hours after its yes. |
 | ZyperBot is not sure | A maintainer. |
-| A first use of `internet` by an app | A maintainer. |
-| A report that an app is unsafe | ZyperBot or a maintainer stops it at once. |
+| A first use of `internet` by an app, an app that starts another program | A maintainer, always. |
+| Any version of an app that asks for the whole card (`asks card`) | A maintainer, always: the report says so on every one. |
+| The merge | Nobody: the Board merges the pull request it approved, by squash, at the commit that was reviewed. |
+| Signing and publishing | Nobody: they follow the merge. |
+| A report of an app, by anyone | It stops the 48 hours at once. A maintainer stops the app, refuses the version, approves it, or sets the report aside. |
 
 Here that is one required status on the pull request, `board/decision`,
 which only the Board's own GitHub App can set: pending while it waits, and
@@ -133,10 +151,16 @@ request that changes one `app.txt` and nothing else
 request merges only with both, and a new push to it has no status yet, so
 it is decided again. Nothing in this repository approves an app.
 
+Nobody merges an app's pull request by hand, and no workflow here does: the
+Board merges it itself after its yes, by squash, naming the commit it
+reviewed, so a pull request that moved since is not merged. Please do not
+ask for a merge, and do not push after the yes unless you mean to be
+decided again.
+
 The merge publishes it (`.github/workflows/publish.yml`): the app is built
 again and must be the same bytes the report showed, the list is made, a job
 that sees only the list signs it, and the release that handhelds read gets
-the new list and the pack.
+the new list and the pack. The Board then writes the entry's `board` line.
 
 Your app gets an item on the Board, in your name, when its first version is
 published. Bugs and ideas for it go there.
@@ -167,7 +191,7 @@ apps/<id>/app.txt     one entry an app
 stops.txt             builds that must not start; the Board writes it
 left.txt              apps that left; the Board writes it
 sdk-image.txt         the container apps are built in, and the ZyperOS it is from
-sdk/Dockerfile        that container
+sdk/Dockerfile        that container; sdk/build-image builds it from sdk-image.txt
 tools/                the checks, the list and its signing; tools/selftest runs them all
 rulesets/main.json    main's rules, as GitHub imports them
 .github/CODEOWNERS    every file has an owner who must review a change to it, but apps/
@@ -199,6 +223,20 @@ job, `sign`, which gets a list's text and nothing else: no pack, no source,
 no picture, and no token that can write. `tools/sign-list` refuses to run in
 a pull request's job.
 
+## What the Board reads and writes here
+
+The Board's side is in the firmware's repository (`portal/README.md`,
+"Apps"). What it takes from this one, and what this one must keep so:
+
+| | |
+|---|---|
+| The status `checks` | A commit status on the pull request's last commit, set by `tools/verdict` from `main`. The Board counts it only from GitHub Actions' own account, known by its login, its kind and its number, and never as a check run. Its link is the run whose report is read: `https://github.com/<this repository>/actions/runs/<number>`, the run of `pr.yml`. |
+| The report | The file `report.json` in that run's artifact `report-<id>`. Its keys are in `tools/report --help`; the Board refuses a check, a flag or a `passed` it does not know, so those change there first. |
+| The pull request's files | One `apps/<id>/app.txt`, added, changed or removed, and nothing else, by GitHub's own list, whole. |
+| What it writes | The status `board/decision`; the merge, by squash; `stops.txt`, `left.txt` and an entry's `board` line, on `main`. |
+| What it is told | A webhook of this repository, with the events Pull requests, Statuses and Workflow runs. |
+| The publish | The last run of `publish.yml` on `main`: an app's item says In the store only when it ended well. |
+
 ## For a maintainer
 
 Once, when this repository goes up:
@@ -208,15 +246,32 @@ Once, when this repository goes up:
    Rules, Rulesets, Import). Add that app to its bypass list, so it can
    write `stops.txt`, `left.txt` and an entry's `board` line.
    [rulesets/README.md](rulesets/README.md) has the why.
-2. Make the environment `catalog`: deployments from `main` only, the secret
+2. Install the Board's GitHub App on this repository alone, with the
+   repository permissions its own page names (`portal/README.md` in the
+   firmware: Commit statuses, Contents and Pull requests to read and write,
+   Actions and Metadata to read), and add the webhook: the Board's address
+   for it, JSON, a secret of its own, and the events Pull requests,
+   Statuses and Workflow runs.
+3. Make the environment `catalog`: deployments from `main` only, the secret
    `CATALOG_SIGNING_KEY` (the text of the key `tools/catalog-key.sh new`
    made, in the firmware). No reviewer: signing follows the approval.
-3. Run the workflow "SDK image", and put the digest it prints, with the
-   firmware's commit, in `sdk-image.txt` by pull request.
-4. For the first list only, set the repository variable
+4. Fill in `sdk-image.txt`: the commit of ZyperOS, the Debian base, and the
+   toolchain file of a ZyperOS release with its SHA-256. That file's name
+   ends with the CPU it runs on, and apps are built on that CPU. For a
+   `linux-aarch64` file, set the repository variable `CATALOG_BUILD_RUNNER`
+   to the label of an arm64 runner (look up which arm64 runners GitHub
+   gives this repository, and under which label, then); for a
+   `linux-x86_64` file, leave it unset. Then run the workflow "SDK image",
+   and put the digest it prints in `sdk-image.txt` by pull request.
+5. For the first list only, set the repository variable
    `CATALOG_FIRST_LIST` to `yes`, and remove it after the first release.
    Without it, a list with nothing published before it is refused: a `seq`
    that started again by mistake is a list every handheld would refuse.
+6. `CATALOG_START_TEST` stays unset until a release's QEMU image starts
+   apps (What is checked, above).
+
+Do not merge an app's pull request yourself, and do not approve it on
+GitHub: decide it on the Board, which merges it.
 
 `tools/ready` says what of this is still missing. The jobs that build for
 the store, sign and publish run it first and stop on a placeholder: in
