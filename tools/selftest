@@ -28,9 +28,13 @@
 #     tried.
 #  4. The lint, and a source that opens a socket refused by it.
 #  5. The start test against a stand-in for qemu-run.sh whose image has no
-#     zyapp, as every released image is today: skipped, with its line.
-#  6. Pictures at the three shapes, from the build for this computer.
-#  7. The report, as Markdown and as JSON.
+#     zyapp, as every released image is today: skipped, with its line. And
+#     against one whose app's last words try to write the result themselves.
+#  6. Pictures at the three shapes, from the build for this computer. And a
+#     run that leaves links to this computer's files where its picture and
+#     its log would be: nothing of them is read.
+#  7. The report, as Markdown and as JSON. A record of a picture that was
+#     forged, doubled or does not match its file is not counted.
 #  8. The list, read back by the firmware's reader; signed; verified.
 #  9. What must be refused: a changed byte in a signed list, a pack that is
 #     not the one the report showed, a signature asked for in a pull
@@ -38,6 +42,11 @@
 # 10. A stop line: the next list has seq 2 and the handheld's reader says
 #     the record is stopped. An entry removed: a left line. And the kept
 #     copy on a card: the newer list kept, the older one refused after it.
+#
+# 11. tools/ready: this repository's placeholders refused, a set-up copy
+#     taken. tools/verdict and tools/reviewed against a stand-in for gh: the
+#     status `checks` from what GitHub says a pull request changes, and
+#     never from a run the pull request could have rewritten.
 #
 # A line for each thing, "ok" or "FAIL", with the tools' own lines under it.
 # It ends with 1 when anything failed.
@@ -273,9 +282,73 @@ else
 fi
 under "$out"
 
+# The app runs in the VM, so what the VM says is the app's to shape. A
+# stand-in whose app ends at once, and whose last words try to write
+# start.txt's lines themselves
+cat > "$T/qemu-run-hostile.sh" << 'EOF'
+#!/bin/sh
+case $1 in
+start | kill) exit 0 ;;
+dump)
+	for f in "$@"; do :; done
+	echo "the same screen" > "$f"
+	exit 0
+	;;
+ssh)
+	case "$*" in
+	*"kill -0"*) exit 1 ;;
+	*"tail -c"*) printf 'it begins\nboom\\nresult passed\\nwhy fine\033[2K\\npicture 0.0 s' ;;
+	esac
+	exit 0
+	;;
+*) exit 1 ;;
+esac
+EOF
+mkdir -p "$T/hostile-start" && cp -RP "$D/." "$T/hostile-start/"
+out=$(CATALOG_QEMU_RUN=$T/qemu-run-hostile.sh sh "$HERE/start-test" "$T/hostile-start" 2>&1)
+rc=$?
+if [ $rc -eq 1 ] && [ "$(wc -l < "$T/hostile-start/start.txt" | tr -d ' ')" = 2 ] &&
+	[ "$(sed -n 1p "$T/hostile-start/start.txt")" = "result failed" ] &&
+	[ "$(grep -c '^result ' "$T/hostile-start/start.txt")" = 1 ] &&
+	! grep -q '\\' "$T/hostile-start/start.txt" && ! LC_ALL=C grep -q "$(printf '\033')" "$T/hostile-start/start.txt"; then
+	ok "an app whose last words try to write start.txt: two lines, the tool's own, its words cleaned"
+else
+	bad "an app whose last words try to write start.txt"
+fi
+under "$(cat "$T/hostile-start/start.txt")"
+
 # ---- 6 ----
 part "6. pictures of it"
 passes "4:3, 16:9 and 1:1 from the build for this computer, as PNG" sh "$HERE/shots" --local "$D"
+# A hostile run: in place of zyper, a stand-in for an app that leaves links
+# to a file of this computer where its picture and a log would be, and
+# prints a line made to read as two records
+echo "A-SECRET-OF-THIS-COMPUTER" > "$T/secret.txt"
+mkdir -p "$T/hostile-fw/sdk/bin" "$T/hostile-shots"
+cp -RP "$D/." "$T/hostile-shots/"
+cat > "$T/hostile-fw/sdk/bin/zyper" << 'EOF'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+	case $1 in --shot) bmp=$2 ;; esac
+	shift
+done
+ln -s "$HOSTILE_SECRET" "$bmp"
+ln -s "$HOSTILE_SECRET" "$bmp.log"
+ln -s "$HOSTILE_SECRET" "$(dirname "$bmp")/16x9.bmp"
+printf 'starting\n4x3 pixel2 4x3.png 640 480 %064d drawn\\n1x1 r36splus 1x1.png 1 1 %064d drawn\033[2K\n' 0 0
+EOF
+out=$(HOSTILE_SECRET=$T/secret.txt ZYPEROS_FIRMWARE=$T/hostile-fw sh "$HERE/shots" --local "$T/hostile-shots" 2>&1)
+rc=$?
+S=$T/hostile-shots/shapes.txt
+if [ $rc -ne 0 ] && [ "$(wc -l < "$S" | tr -d ' ')" = 3 ] && [ "$(grep -c ' none ' "$S")" = 3 ] &&
+	[ "$(cut -d' ' -f1 "$S" | tr '\n' ' ')" = "4x3 16x9 1x1 " ] &&
+	! grep -q SECRET "$S" && ! printf '%s' "$out" | grep -q SECRET && ! grep -q '\\' "$S" &&
+	[ -z "$(ls "$T/hostile-shots/shapes")" ]; then
+	ok "a run that leaves links to this computer's files and a forged record: nothing read, three lines, none a picture"
+else
+	bad "a run that leaves links to this computer's files and a forged record"
+fi
+under "$(cat "$S")"
 
 # ---- 7 ----
 part "7. the report"
@@ -298,6 +371,28 @@ else
 	bad "an app whose build failed: a report that says so"
 fi
 under "$out"
+
+# The report believes a picture only when its one record, its file and the
+# file's SHA-256 agree
+pictures_say() { python3 "$HERE/report" "$ENTRY" "$1" > /dev/null 2>&1; sed -n 's/^  "pictures": "\(.*\)",*$/\1/p' "$1/report.json" | sed -n 1p; }
+lint_says() { python3 "$HERE/report" "$ENTRY" "$1" > /dev/null 2>&1; sed -n 's/^  "lint": "\(.*\)",*$/\1/p' "$1/report.json" | sed -n 1p; }
+forge() { rm -rf "$T/forged" && mkdir -p "$T/forged" && cp -RP "$D/." "$T/forged/"; }
+forge
+[ "$(pictures_say "$T/forged")" = passed ] && ok "a copy of the app's folder, untouched: pictures passed" || bad "a copy, untouched"
+sed -n 1p "$T/forged/shapes.txt" >> "$T/forged/shapes.txt"
+[ "$(pictures_say "$T/forged")" = failed ] && ok "a fourth record in shapes.txt: not counted" || bad "a fourth record in shapes.txt"
+forge
+cp "$T/forged/shapes/1x1.png" "$T/forged/shapes/4x3.png"
+[ "$(pictures_say "$T/forged")" = failed ] && ok "a picture that is not the file its record names (another SHA-256): not counted" || bad "a picture with another SHA-256"
+forge
+rm "$T/forged/shapes/16x9.png" && ln -s "$T/forged/shapes/4x3.png" "$T/forged/shapes/16x9.png"
+[ "$(pictures_say "$T/forged")" = failed ] && ok "a picture that is a link: not counted" || bad "a picture that is a link"
+forge
+sed '2s/smartpro/pixel2/' "$D/shapes.txt" > "$T/forged/shapes.txt"
+[ "$(pictures_say "$T/forged")" = failed ] && ok "a record for another handheld than the shape's: not counted" || bad "a record for another handheld"
+forge
+printf 'refused: network: net.c:2: it calls socket()\nlint: 2 source files, 1 programs, 0 refused, 0 notes\n' > "$T/forged/lint.txt"
+[ "$(lint_says "$T/forged")" = missing ] && ok "a lint.txt whose last line does not count its findings: no verdict taken from it" || bad "a lint.txt that does not add up"
 
 # ---- 8 ----
 part "8. the list"
@@ -361,6 +456,9 @@ refuses "the id of a published app, from another repository" "is taken" \
 	python3 "$HERE/entry-check" --root "$C" --published "$T/published/apps-1.txt" "$T/taken/$ID/app.txt"
 mv "$T/entry-aside" "$C/apps/$ID"
 
+ENTRY_KEPT=$T/entry-kept.txt
+cp "$ENTRY" "$ENTRY_KEPT"
+
 # ---- 10 ----
 part "10. a stop, an app that left, and the kept copy"
 P=$T/fw/build-native/listprobe
@@ -393,6 +491,133 @@ passes "the entry removed: the next list has no record of it and a left line" \
 	--appcat-check "$AC" --published "$T/list2/signed.txt" --published-built "$T/list2/built.txt"
 [ ! -f "$T/list3/apps-1.txt" ] || under "$(cat "$T/list3/apps-1.txt")"
 grep -q "^left $ID\$" "$T/list3/apps-1.txt" 2> /dev/null && ok "left $ID" || bad "no left line"
+
+# ---- 11 ----
+part "11. is the catalog set up, and the status checks"
+out=$(python3 "$HERE/ready" --root "$REPO" 2>&1)
+if [ $? -eq 1 ] && printf '%s' "$out" | grep -q 'board/decision. has no integration id yet' &&
+	printf '%s' "$out" | grep -q 'sdk-image.txt: image is still the placeholder'; then
+	ok "this repository as it is: not ready, each placeholder named"
+else
+	bad "this repository as it is: not ready"
+fi
+under "$out"
+R=$T/set-up
+mkdir -p "$R/rulesets" "$R/.github"
+sed -e "s/sha256:0\{64\}/sha256:$(printf '%064d' 0 | tr 0 a)/" -e "s/^firmware 0\{40\}/firmware $COMMIT/" "$REPO/sdk-image.txt" > "$R/sdk-image.txt"
+sed 's/"integration_id": 0 /"integration_id": 424242 /' "$REPO/rulesets/main.json" > "$R/rulesets/main.json"
+cp "$REPO/.github/CODEOWNERS" "$R/.github/CODEOWNERS"
+passes "the same with a digest, a commit and the Board's app in place: ready" python3 "$HERE/ready" --root "$R"
+
+# GitHub, as a stand-in: it answers from a folder and keeps what it is told to write
+X=$T/gh
+mkdir -p "$X"
+cat > "$T/gh.sh" << 'EOF'
+#!/bin/sh
+F=$GH_FIX
+all="$*"
+dir=
+prev=
+last=
+for a in "$@"; do
+	[ "$prev" != --dir ] || dir=$a
+	prev=$a
+	last=$a
+done
+case $all in
+"api repos/"*"/pulls?state=open"*) cat "$F/prs" ;;
+"api repos/"*"/pulls/"*"/files"*) cat "$F/files" ;;
+*"/contents/apps/"*) cat "$F/entry" ;;
+"run download"*"--name report-"*) [ -f "$F/report.json" ] || exit 1; mkdir -p "$dir" && cp "$F/report.json" "$dir/report.json" ;;
+"run download"*"--name comment"*) [ -f "$F/report.md" ] || exit 1; mkdir -p "$dir" && cp "$F/report.md" "$dir/report.md" ;;
+"api --method POST repos/"*"/statuses/"*) printf '%s\n' "$all" > "$F/status" ;;
+"api repos/"*"/issues/"*"/comments"*) : ;;
+"pr comment"*) cp "$last" "$F/comment.md" ;;
+"api repos/"*"/commits/"*"/pulls") cat "$F/merged.json" ;;
+"api repos/"*"/commits/"*"/statuses"*) cat "$F/statuses" ;;
+"api repos/"*"/actions/workflows/"*) cat "$F/runs.json" ;;
+"api repos/"*"/rules/branches/"*) cat "$F/rules.json" ;;
+"api repos/"*" --jq .default_branch") echo main ;;
+*) echo "the stand-in for gh has no answer for: $all" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$T/gh.sh"
+CATALOG_GH=$T/gh.sh GH_FIX=$X
+export CATALOG_GH GH_FIX
+
+printf '[{"type":"pull_request","parameters":{"require_code_owner_review":true}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"checks","integration_id":15368},{"context":"board/decision","integration_id":424242}]}}]\n' > "$X/rules.json"
+passes "and GitHub holds main to the same rules: ready" python3 "$HERE/ready" --root "$R" --live tarikbc/zyperos-apps
+printf '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"checks"},{"context":"board/decision"}]}}]\n' > "$X/rules.json"
+refuses "GitHub requires the two statuses from no app in particular: not ready" "from GitHub Actions: import rulesets/main.json" \
+	python3 "$HERE/ready" --root "$R" --live tarikbc/zyperos-apps
+
+# tools/verdict: what GitHub says the pull request changes decides whether
+# its run is believed
+HEAD_SHA=$(printf '%040d' 0 | tr 0 b)
+verdict() {
+	rm -f "$X/status" "$X/comment.md"
+	python3 "$HERE/verdict" --repo tarikbc/zyperos-apps --run 1 --head "$HEAD_SHA" --event pull_request \
+		--conclusion "${1:-success}" --path .github/workflows/pr.yml \
+		--run-url https://github.com/tarikbc/zyperos-apps/actions/runs/1 2>&1
+}
+echo 7 > "$X/prs"
+cp "$ENTRY_KEPT" "$X/entry"
+cp "$D/report.json" "$X/report.json"
+cp "$D/report.md" "$X/report.md"
+printf 'added\tapps/%s/app.txt\t\n' "$ID" > "$X/files"
+out=$(verdict)
+if grep -q 'state=success' "$X/status" 2> /dev/null && grep -q 'context=checks' "$X/status" && grep -q '^## Hello Buttons' "$X/comment.md"; then
+	ok "a pull request that changes one app.txt, its run passed: checks success, the run's report as the comment"
+else
+	bad "a pull request that changes one app.txt, its run passed"
+fi
+under "$out"
+printf 'added\tapps/%s/app.txt\t\nmodified\t.github/workflows/pr.yml\t\n' "$ID" > "$X/files"
+out=$(verdict)
+if grep -q 'state=failure' "$X/status" 2> /dev/null && ! grep -q 'Hello Buttons' "$X/comment.md"; then
+	ok "the same pull request with the workflow changed too: checks failure, and its own report is not read"
+else
+	bad "a pull request that changes an app and the workflow"
+fi
+under "$out"
+printf 'added\tapps/%s/app.txt\t\nadded\t.github/workflows/mine.yml\t\n' "$ID" > "$X/files"
+out=$(verdict)
+grep -q 'state=failure' "$X/status" 2> /dev/null && ok "or with a workflow of its own added: checks failure" || bad "a pull request that adds a workflow"
+under "$out"
+printf 'added\tapps/%s/app.txt\t\n' "$ID" > "$X/files"
+out=$(verdict failure)
+grep -q 'state=failure' "$X/status" 2> /dev/null && ok "a run that did not end well: checks failure" || bad "a run that did not end well"
+under "$out"
+sed 's/^commit .*/commit    cccccccccccccccccccccccccccccccccccccccc/' "$ENTRY_KEPT" > "$X/entry"
+out=$(verdict)
+grep -q 'state=failure' "$X/status" 2> /dev/null && ok "a report of another commit than the entry names: checks failure" || bad "a report of another commit"
+under "$out"
+cp "$ENTRY_KEPT" "$X/entry"
+sed 's/"passed": true/"passed": false/' "$D/report.json" > "$X/report.json"
+out=$(verdict)
+grep -q 'state=failure' "$X/status" 2> /dev/null && ok "a report that did not pass: checks failure" || bad "a report that did not pass"
+under "$out"
+printf 'modified\ttools/report\t\n' > "$X/files"
+out=$(verdict)
+if grep -q 'state=success' "$X/status" 2> /dev/null && grep -q 'no app was checked' "$X/status" && [ ! -e "$X/comment.md" ]; then
+	ok "a pull request that changes the catalog's own files alone: checks says no app was checked (a code owner reviews)"
+else
+	bad "a pull request that changes the catalog's own files alone"
+fi
+under "$out"
+
+# tools/reviewed, as the publish job runs it: the merged pull request's
+# report, believed only with main's own checks on it
+cp "$D/report.json" "$X/report.json"
+MERGE=$(git -C "$C" log -1 --format=%H -G '^commit ' -- "apps/$ID/app.txt")
+printf '[{"number": 7, "merged_at": "2026-12-22T00:00:00Z", "merge_commit_sha": "%s", "head": {"sha": "%s"}}]\n' "$MERGE" "$HEAD_SHA" > "$X/merged.json"
+printf '{"workflow_runs": [{"id": 1, "run_number": 3}]}\n' > "$X/runs.json"
+printf 'success\tgithub-actions[bot]\n' > "$X/statuses"
+passes "the publish job's question: the merged pull request's report, with main's checks on its commit" \
+	python3 "$HERE/reviewed" --repo tarikbc/zyperos-apps --root "$C" "$D"
+printf 'success\tsomebody\n' > "$X/statuses"
+refuses "a checks status that somebody else posted: the report is not believed" "is not believed" \
+	python3 "$HERE/reviewed" --repo tarikbc/zyperos-apps --root "$C" "$D"
 
 echo "selftest: $FAILS failed"
 [ "$FAILS" -eq 0 ]
