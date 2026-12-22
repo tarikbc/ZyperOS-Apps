@@ -170,7 +170,7 @@ sdk-image.txt         the container apps are built in, and the ZyperOS it is fro
 sdk/Dockerfile        that container
 tools/                the checks, the list and its signing; tools/selftest runs them all
 rulesets/main.json    main's rules, as GitHub imports them
-.github/CODEOWNERS    who must review a change to the catalog's own files
+.github/CODEOWNERS    every file has an owner who must review a change to it, but apps/
 .github/workflows/    pr.yml, checks.yml, publish.yml, stop.yml, sdk-image.yml
 ```
 

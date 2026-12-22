@@ -16,7 +16,7 @@ than one that publishes nothing.
 | A pull request, merged by squash | One change of the catalog is one commit on `main`, which the publish job finds its report by. |
 | `checks`, from GitHub Actions (integration 15368) | Set by `tools/verdict` from `main` (`.github/workflows/checks.yml`): the entry, the build, the lint, the start, the pictures, for a pull request that changes one `app.txt` and nothing else. |
 | `board/decision`, from the Board's app | The ZyperOS Board's yes. The Board sets it on the pull request's last commit: pending while ZyperBot or a maintainer decides and during the 48 hours after a yes, green when the app may go out, red for a no. A new push has no status, so it is decided again. |
-| A code owner's review | `.github/CODEOWNERS` gives the workflows, the tools, these rules, the SDK's image, `stops.txt` and `left.txt` an owner. A pull request that changes one of them does not merge without the owner's review. An app's entry has no owner: the Board decides it. |
+| A code owner's review | `.github/CODEOWNERS` gives every file an owner, a new file and a new folder too, and takes the owner away from `apps/` alone. A pull request that changes anything but an app's entry does not merge without the owner's review. An entry has no owner: the Board decides it. |
 | The branch up to date before a merge | The checks ran against the list and the entries as they are now. |
 | No force push, no deletion | The history of who was offered what stays. |
 
@@ -39,7 +39,12 @@ stand against that, and none of them is the pin:
 1. `checks` is not a job. No workflow here has a job of that name. It is a
    commit status that `tools/verdict` posts from `main`, after it asked
    GitHub which files the pull request changes. A pull request from a fork
-   has no token that can post a commit status.
+   has no token that can post a commit status. It says success only for
+   what it can account for: a list of files that is whole (by the pull
+   request's own count) and is that commit's (the pull request is read
+   before the list, after it and again before the status is written), a
+   run that ended well, and for a change to the catalog's own files, an
+   owner for every file it touches. Anything else is failure.
 2. A pull request that brings a workflow changes `.github/`, so it needs the
    code owner's review, and `tools/verdict` fails it when it also changes an
    app.

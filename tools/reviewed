@@ -12,12 +12,23 @@ commit, the same bytes, and a report that passed. A pack that differs is not
 published, whoever merged it.
 
 FILE is the pull request's report.json. With --repo, the report is fetched
-first: the commit on main that last changed the entry's `commit` line (git
-log in the catalog at DIR, this one unless said; or SHA), the one pull
-request that became it, the last run of that pull request's checks that
-ended well for its head, and that run's artifact report-<id>. That needs the
-GitHub CLI (gh) and a token that may read pull requests and actions; nothing
-is written.
+first, and believed only when all of this holds (the GitHub CLI, gh, and a
+token that may read pull requests and actions; nothing is written):
+
+- The commit on main that last changed the entry's `commit` line (git log in
+  the catalog at DIR, this one unless said; or SHA) is the merge of exactly
+  one pull request, into the default branch.
+- That pull request changed one file, this app's app.txt, and nothing else:
+  its files are asked of GitHub and held to its last commit, the list whole
+  by the pull request's own count, read before and after (tools/lib/pulls.py).
+  A pull request that changed anything else could have changed the workflow
+  that wrote its report.
+- Its last commit has a status `checks` that says success, set by GitHub
+  Actions' own account: the one tools/verdict posts from main, which a pull
+  request's job from a fork has no token to post.
+- A run of pr.yml for that commit, for a pull request, ended well, and its
+  artifact report-<id> is there. It is downloaded into a folder made for
+  this, outside the checkout, and read as a stranger's file.
 
 BUILT_DIR is what tools/build-app left for the app now (out/<id>).
 """
@@ -31,43 +42,66 @@ import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
 import catalog  # noqa: E402
+import pulls  # noqa: E402
 from catalog import Refused  # noqa: E402
+from pulls import gh  # noqa: E402
 
 WORKFLOW = 'pr.yml'
+WORKFLOW_PATH = '.github/workflows/pr.yml'
 
 
-def gh(*args):
-    done = subprocess.run((os.environ.get('CATALOG_GH', 'gh'),) + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if done.returncode:
-        raise Refused('gh %s: %s' % (' '.join(args[:3]), done.stderr.decode('utf-8', 'replace').strip()))
-    return done.stdout.decode('utf-8', 'replace')
-
-
-def fetch_report(repo, commit, app_id, into):
-    """The report of the pull request that became `commit`."""
-    pulls = json.loads(gh('api', 'repos/%s/commits/%s/pulls' % (repo, commit)))
-    merged = [p for p in pulls if p.get('merged_at') and p.get('merge_commit_sha') == commit]
-    if len(merged) != 1:
+def fetch_report(repo, commit, app_id, tmp):
+    """The report of the pull request that became `commit`, and the pull
+    request's number."""
+    if not catalog.HEX40.match(commit):
+        raise Refused('"%s" is no commit' % catalog.clean(commit, 60))
+    _, out = gh('api', 'repos/%s/commits/%s/pulls' % (repo, commit))
+    try:
+        merged = [p for p in json.loads(out) if p.get('merged_at') and p.get('merge_commit_sha') == commit]
+        number, head = (int(merged[0]['number']), str(merged[0]['head']['sha'])) if len(merged) == 1 else (0, '')
+    except (ValueError, KeyError, TypeError, AttributeError):
+        merged, number, head = [], 0, ''
+    if len(merged) != 1 or not catalog.HEX40.match(head):
         raise Refused('%s on main is the merge of %d pull requests, not of one: there is no report to hold '
                       'the pack to' % (commit, len(merged)))
-    head = merged[0]['head']['sha']
-    if not catalog.HEX40.match(str(head)):
-        raise Refused('GitHub named no commit for pull request #%s' % merged[0].get('number'))
-    # Its status `checks` is the one tools/verdict set from main: a commit
-    # status by GitHub Actions' own account, which a pull request's job from
-    # a fork has no token to post. The newest one must say success.
-    said = gh('api', 'repos/%s/commits/%s/statuses' % (repo, head), '--paginate', '--jq',
-              '.[] | select(.context == "checks") | [.state, .creator.login] | @tsv').split('\n')[0].split('\t')
-    if said != ['success', 'github-actions[bot]']:
-        raise Refused('pull request #%s has no `checks` status from main that says success at %s: its report is '
-                      'not believed' % (merged[0]['number'], head))
-    runs = json.loads(gh('api', 'repos/%s/actions/workflows/%s/runs?head_sha=%s&event=pull_request&status=success'
-                         % (repo, WORKFLOW, head)))['workflow_runs']
+    of = 'pull request #%d' % number
+
+    # What it changed, held to its last commit: this app's entry alone
+    changes, facts = pulls.changes_at(repo, number, head, merged=True)
+    if facts['merge'] != commit:
+        raise Refused('%s did not merge as %s' % (of, commit))
+    try:
+        kind, changed = catalog.kind_of(changes)
+    except Refused:
+        kind, changed = 'refused', None
+    if kind != 'app' or changed != app_id:
+        raise Refused('%s did not change apps/%s/app.txt alone: its report is not believed' % (of, app_id))
+
+    # Its status `checks`: the newest one, by GitHub Actions' own account
+    _, out = gh('api', 'repos/%s/commits/%s/statuses' % (repo, head), '--paginate', '--jq',
+                '.[] | select(.context == "checks") | [.state, .creator.login] | @tsv')
+    if out.split('\n')[0].split('\t') != ['success', 'github-actions[bot]']:
+        raise Refused('%s has no `checks` status from main that says success at %s: its report is '
+                      'not believed' % (of, head))
+
+    # The run that wrote the report: pr.yml's, for that commit, ended well.
+    # What the question filters by is checked again in the answer.
+    _, out = gh('api', 'repos/%s/actions/workflows/%s/runs?head_sha=%s&event=pull_request&status=success'
+                % (repo, WORKFLOW, head))
+    try:
+        runs = [r for r in json.loads(out)['workflow_runs']
+                if r.get('conclusion') == 'success' and r.get('head_sha') == head
+                and r.get('event') == 'pull_request' and r.get('path') == WORKFLOW_PATH
+                and isinstance(r.get('id'), int) and isinstance(r.get('run_number'), int)]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        runs = []
     if not runs:
-        raise Refused('pull request #%s has no run of its checks that ended well for %s' % (merged[0]['number'], head))
+        raise Refused('%s has no run of its checks that ended well for %s' % (of, head))
     run = max(runs, key=lambda r: r['run_number'])
+    into = os.path.join(tmp, 'report')
     gh('run', 'download', str(run['id']), '--repo', repo, '--name', 'report-%s' % app_id, '--dir', into)
-    return os.path.join(into, 'report.json'), merged[0]['number']
+    pulls.still(repo, number, head, facts, merged=True)
+    return os.path.join(into, 'report.json'), number
 
 
 def main():
@@ -81,36 +115,34 @@ def main():
         sys.stdout.write(__doc__)
         return 0 if a.help else 2
     pack = catalog.read_facts(os.path.join(a.dir, 'pack.txt'))
-    if not pack.get('sha256'):
+    if not pack.get('sha256') or not catalog.id_ok(pack.get('id', '')):
         raise Refused('%s has no pack.txt: tools/build-app leaves it' % a.dir)
     tmp = None
-    if a.report:
-        path, number = a.report, None
-    else:
-        tmp = tempfile.mkdtemp(prefix='reviewed.')
-        commit = a.commit
-        if not commit:
-            root = os.path.abspath(a.root or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-            done = subprocess.run(['git', '-C', root, 'log', '-1', '--format=%H', '-G', '^commit ', '--',
-                                   'apps/%s/app.txt' % pack['id']], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            commit = done.stdout.decode().strip()
-            if done.returncode or not commit:
-                raise Refused('git does not say which commit of the catalog last changed apps/%s/app.txt' % pack['id'])
-        try:
-            path, number = fetch_report(a.repo, commit, pack['id'], tmp)
-        except Refused:
-            shutil.rmtree(tmp, ignore_errors=True)
-            raise
     try:
-        with open(path, 'rb') as f:
-            data = f.read(1 << 20)
-        report = json.loads(data.decode('utf-8'))
-        seen = report['pack']['sha256']
-        source = report['source']['commit']
-        app_id = report['id']
-        passed = report['passed']
-    except (OSError, ValueError, KeyError, TypeError) as why:
-        raise Refused('%s is no report of a pull request: %s' % (path, why))
+        if a.report:
+            path, number = a.report, None
+        else:
+            # A folder of this run's own, outside the checkout
+            tmp = tempfile.mkdtemp(prefix='reviewed.')
+            commit = a.commit
+            if not commit:
+                root = os.path.abspath(a.root or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+                done = subprocess.run(['git', '-C', root, 'log', '-1', '--format=%H', '-G', '^commit ', '--',
+                                       'apps/%s/app.txt' % pack['id']], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                commit = done.stdout.decode().strip()
+                if done.returncode or not commit:
+                    raise Refused('git does not say which commit of the catalog last changed apps/%s/app.txt'
+                                  % pack['id'])
+            path, number = fetch_report(a.repo, commit, pack['id'], tmp)
+        try:
+            with catalog.open_plain(path) as f:
+                report = json.loads(f.read(1 << 20).decode('utf-8'))
+            seen = report['pack']['sha256']
+            source = report['source']['commit']
+            app_id = report['id']
+            passed = report['passed']
+        except (OSError, ValueError, KeyError, TypeError) as why:
+            raise Refused('%s is no report of a pull request: %s' % (path, why))
     finally:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -132,5 +164,5 @@ if __name__ == '__main__':
     try:
         sys.exit(main())
     except Refused as why:
-        sys.stderr.write('reviewed: %s\n' % why)
+        sys.stderr.write('reviewed: %s\n' % catalog.clean(str(why), 600))
         sys.exit(1)

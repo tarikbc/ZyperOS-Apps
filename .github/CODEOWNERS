@@ -1,11 +1,12 @@
-# The catalog's own files have an owner, and main's rules require the
+# Every file of the catalog has an owner, and main's rules require the
 # owner's review of any pull request that changes one (rulesets/main.json).
-# These are the files that decide what gets into the store: the workflows,
-# the tools they run, the rules of the branch, the container apps are built
-# in, and the two files that stop an app or say it left.
-#
-# An app's entry, apps/<id>/app.txt, has no owner here on purpose: the
-# ZyperOS Board decides it, by the status board/decision.
+# The first line is for all of them, a new file and a new folder too: what
+# is listed here is what has no owner, never what has one. A file nobody
+# owned would be a file a pull request could change with no review at all.
+*                @tarikbc
+
+# Said again by name, for whoever reads this: the files that decide what
+# gets into the store. tools/ready looks for each.
 /.github/        @tarikbc
 /tools/          @tarikbc
 /rulesets/       @tarikbc
@@ -13,3 +14,7 @@
 /sdk-image.txt   @tarikbc
 /stops.txt       @tarikbc
 /left.txt        @tarikbc
+
+# An app's entry has no owner, on purpose, and this line comes last so that
+# it holds: the ZyperOS Board decides an entry, by the status board/decision.
+/apps/

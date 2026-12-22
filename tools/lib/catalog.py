@@ -499,6 +499,42 @@ def kind_of(changes):
     return ('leave' if in_apps[0][0] == 'D' else 'app'), ids[0]
 
 
+# ---- who owns a file: .github/CODEOWNERS ---------------------------------------------
+
+def read_owners(path):
+    """CODEOWNERS as the tools read it: (pattern, owners) in the file's
+    order. Three kinds of pattern and no other, so that what this says of a
+    path is what GitHub says of it: "*" (every file), "/folder/" (all under
+    a folder at the top) and "/file" (one file at the top). A line with a
+    pattern and no owner takes the owner away. Refused for any other
+    pattern, and for a file that is not there."""
+    lines = lines_of(path, 65536)
+    if not lines:
+        raise Refused('%s is not there: no file of the catalog has an owner' % path)
+    rules = []
+    for n, line in enumerate(lines, 1):
+        words = line.split('#', 1)[0].split()
+        if not words:
+            continue
+        pattern, owners = words[0], words[1:]
+        if not (pattern == '*' or re.match(r'/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/?\Z', pattern)) \
+                or not all(re.match(r'@[A-Za-z0-9][A-Za-z0-9/_-]*\Z', w) for w in owners):
+            raise Refused('%s line %d: a pattern is "*", "/folder/" or "/file", and an owner is @name' % (path, n))
+        rules.append((pattern, owners))
+    return rules
+
+
+def owners_of(rules, path):
+    """Who owns `path` (as git names it, from the top, no "/" first): the
+    owners of the last pattern that takes it in, as GitHub reads the file.
+    None owns it: an empty list."""
+    owners = []
+    for pattern, who in rules:
+        if pattern == '*' or (pattern.endswith('/') and path.startswith(pattern[1:])) or path == pattern[1:]:
+            owners = who
+    return owners
+
+
 # ---- pictures -------------------------------------------------------------------
 
 # The three shapes of screen an app is shown at, and the handheld that stands

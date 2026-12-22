@@ -15,8 +15,11 @@ first, and the job that holds the key runs it again before it signs:
   (integration 15368) and the status `board/decision` from the ZyperOS
   Board's own GitHub App: its integration id is 0 in the file until the app
   exists, and 0 is refused here. It requires a code owner's review.
-- .github/CODEOWNERS gives the catalog's own files an owner: the workflows,
-  the tools, the rules, the SDK's image, stops.txt and left.txt.
+- .github/CODEOWNERS gives every file an owner, by a first line for all
+  of them ("*"), and takes the owner away from apps/ alone, after it. A file
+  nobody owns is a file a pull request could change with no review and no
+  decision of the Board, so the list says what has no owner, never what has
+  one.
 
 A file in a repository says what the rules should be, not what they are. With
 --live it also asks GitHub for the rules that hold on the default branch now
@@ -75,14 +78,23 @@ def of_file(root):
     except (OSError, ValueError, AttributeError, catalog.Refused) as why:
         lacks.append('rulesets/main.json cannot be read: %s' % why)
 
-    owned = set()
-    for line in catalog.lines_of(os.path.join(root, '.github', 'CODEOWNERS'), 65536):
-        words = line.split()
-        if len(words) >= 2 and not line.startswith('#') and all(w.startswith('@') for w in words[1:]):
-            owned.add(words[0])
-    for path in OWNED:
-        if path not in owned:
-            lacks.append('.github/CODEOWNERS gives %s no owner' % path)
+    try:
+        rules = catalog.read_owners(os.path.join(root, '.github', 'CODEOWNERS'))
+        if not rules or rules[0][0] != '*' or not rules[0][1]:
+            lacks.append('.github/CODEOWNERS does not start with an owner for every file ("* @owner")')
+        for pattern, owners in rules[1:]:
+            if not owners and pattern != '/apps/':
+                lacks.append('.github/CODEOWNERS takes the owner away from %s: only /apps/ has none' % pattern)
+        if ('/apps/', []) not in rules[1:]:
+            lacks.append('.github/CODEOWNERS does not take the owner away from /apps/, after the line for '
+                         'every file: an app\'s entry is the Board\'s to decide')
+        for path in OWNED:
+            if not catalog.owners_of(rules, path.strip('/') + ('/x' if path.endswith('/') else '')):
+                lacks.append('.github/CODEOWNERS gives %s no owner' % path)
+        if catalog.owners_of(rules, 'a-new-file-at-the-top') == [] or catalog.owners_of(rules, 'new/folder/file') == []:
+            lacks.append('.github/CODEOWNERS leaves a new file with no owner')
+    except catalog.Refused as why:
+        lacks.append(str(why))
     return lacks, board
 
 

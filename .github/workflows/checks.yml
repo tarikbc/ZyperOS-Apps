@@ -7,11 +7,15 @@
 # file, whatever the pull request holds. It checks out main and nothing
 # else, never the pull request, and runs none of its code.
 #
-# tools/verdict asks GitHub which files the pull request changes. Only when
-# that is one app.txt and nothing else were the workflow and the tools that
-# ran main's own, and only then is their report read: `checks` is set to
-# what it says. A pull request that changes an app and anything else gets
-# `checks` failed, whatever its own run said of itself.
+# tools/verdict asks GitHub which files the pull request changes, and holds
+# the answer to the commit the run was for: the list whole, the pull
+# request still at that commit when the status is written. Only when that
+# is one app.txt and nothing else were the workflow and the tools that ran
+# main's own, and only then is their report read: `checks` is set to what
+# it says. A pull request that changes an app and anything else gets
+# `checks` failed, whatever its own run said of itself, and one that
+# changes the catalog's own files gets success only when every file it
+# touches has a code owner.
 #
 # What it may write: the commit's status and the pull request's comment. It
 # reads the other run's artifacts, as a stranger's files.
@@ -50,5 +54,5 @@ jobs:
           WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
-          python3 tools/verdict --repo "$GITHUB_REPOSITORY" --run "$RUN" --head "$HEAD" --event "$EVENT" \
+          python3 -I tools/verdict --repo "$GITHUB_REPOSITORY" --run "$RUN" --head "$HEAD" --event "$EVENT" \
             --conclusion "$CONCLUSION" --path "$WORKFLOW_PATH" --run-url "$RUN_URL"
