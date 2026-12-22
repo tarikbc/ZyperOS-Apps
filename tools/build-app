@@ -81,13 +81,13 @@ fi
 command -v python3 > /dev/null 2>&1 || die "python3 is not here"
 command -v docker > /dev/null 2>&1 || die "docker is not here: the build runs in the SDK's container"
 
-field() { python3 "$LIB" field "$ENTRY" "$1"; }
+field() { python3 -I "$LIB" field "$ENTRY" "$1"; }
 
 # The entry itself first: nothing is fetched for one that breaks a rule
 set -- --root "$ROOT"
 [ -z "$PUBLISHED" ] || set -- "$@" --published "$PUBLISHED"
 [ -z "$BUILT" ] || set -- "$@" --built "$BUILT"
-python3 "$HERE/entry-check" "$@" "$ENTRY" > /dev/null || exit 1
+python3 -I "$HERE/entry-check" "$@" "$ENTRY" > /dev/null || exit 1
 ID=$(field id)
 SOURCE=$(field source)
 TAG=$(field tag)
@@ -145,7 +145,7 @@ g -C "$WORK/repo" fetch -q --depth 1 --no-tags --no-recurse-submodules "$FROM" "
 [ "$(git -C "$WORK/repo" rev-parse FETCH_HEAD)" = "$COMMIT" ] || die "what came is not the commit $COMMIT"
 g -C "$WORK/repo" checkout -q --detach FETCH_HEAD
 # The folder is inside the repository, by no link
-python3 - "$WORK/repo" "$SUBDIR" << 'EOF' || die "subdir $SUBDIR is no folder of the repository at that commit"
+python3 -I - "$WORK/repo" "$SUBDIR" << 'EOF' || die "subdir $SUBDIR is no folder of the repository at that commit"
 import os, sys
 root = os.path.realpath(sys.argv[1])
 want = os.path.normpath(os.path.join(root, sys.argv[2]))
@@ -164,7 +164,7 @@ fi
 # would have this computer's own file read in its place.
 READ_BACK="zyper.manifest icon.png LICENSE about.txt news.txt shots build"
 # shellcheck disable=SC2086 # names, a word each
-python3 "$LIB" plain "$WORK/src" $READ_BACK || die "the source is refused: a pack holds files and folders alone"
+python3 -I "$LIB" plain "$WORK/src" $READ_BACK || die "the source is refused: a pack holds files and folders alone"
 [ -f "$WORK/src/zyper.manifest" ] || die "the source has no zyper.manifest in $SUBDIR"
 # A pack is built from source alone: zyper packs a build/device it finds
 # when it looks newer than the source, so one that came with the source
@@ -202,18 +202,18 @@ build_once() {
 	# What the build left is read back from a folder the container wrote:
 	# files and folders alone, here too
 	# shellcheck disable=SC2086
-	python3 "$LIB" plain "$WORK/b$1" build $READ_BACK || die "the build left something that is no file or folder"
+	python3 -I "$LIB" plain "$WORK/b$1" build $READ_BACK || die "the build left something that is no file or folder"
 	set -- "$WORK/b$1"/build/*.zyper
 	[ $# -eq 1 ] && [ -f "$1" ] || die "the build left no pack"
 }
 
 build_once 1
 build_once 2
-BUILD=$(python3 "$LIB" manifest "$WORK/src/zyper.manifest" build)
+BUILD=$(python3 -I "$LIB" manifest "$WORK/src/zyper.manifest" build)
 PACK=$ID-$BUILD.zyper
 [ -f "$WORK/b1/build/$PACK" ] && [ -f "$WORK/b2/build/$PACK" ] ||
 	die "the build left no $PACK: is the manifest's id \"$ID\"?"
-sum() { python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+sum() { python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
 SUM1=$(sum "$WORK/b1/build/$PACK")
 SUM2=$(sum "$WORK/b2/build/$PACK")
 if ! cmp -s "$WORK/b1/build/$PACK" "$WORK/b2/build/$PACK"; then
@@ -254,5 +254,5 @@ done
 set -- --root "$ROOT" --manifest "$D/zyper.manifest" --facts "$D/entry.txt"
 [ -z "$PUBLISHED" ] || set -- "$@" --published "$PUBLISHED"
 [ -z "$BUILT" ] || set -- "$@" --built "$BUILT"
-python3 "$HERE/entry-check" "$@" "$ENTRY" || exit 1
+python3 -I "$HERE/entry-check" "$@" "$ENTRY" || exit 1
 printf 'built %s\n' "$D/$PACK"

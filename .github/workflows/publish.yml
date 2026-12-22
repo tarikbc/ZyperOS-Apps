@@ -25,6 +25,11 @@
 #
 # Publishing is one at a time, a stop included (stop.yml shares the group):
 # each run reads the list the one before it published.
+#
+# Everything a job fetches, builds or is handed (the published lists, the
+# packs, another job's artifacts) goes under the runner's own temporary
+# folder, $RUNNER_TEMP/work, new with each job and outside the checkout: no
+# file that came from somewhere else lies among the tools that are run.
 name: publish
 
 on:
@@ -67,7 +72,7 @@ jobs:
       - name: Is the catalog set up to publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/ready --live "$GITHUB_REPOSITORY"
+        run: python3 -I tools/ready --live "$GITHUB_REPOSITORY"
 
       - name: Which ZyperOS the tools are from
         id: pin
@@ -96,11 +101,12 @@ jobs:
       - name: What handhelds have now
         id: now
         run: |
+          W=$RUNNER_TEMP/work && mkdir -p "$W"
           api=$(sed -n 's/^#define ZY_API \([0-9][0-9]*\).*/\1/p' firmware/sdk/include/zyper/zyper.h | sed -n 1p)
           seq=0
           for level in $(seq 1 "$api"); do
-            sh tools/published --repo "$GITHUB_REPOSITORY" --level "$level" published
-            s=$(python3 tools/lib/catalog.py seq "published/apps-$level.txt")
+            sh tools/published --repo "$GITHUB_REPOSITORY" --level "$level" "$W/published"
+            s=$(python3 -I tools/lib/catalog.py seq "$W/published/apps-$level.txt")
             [ "$s" -le "$seq" ] || seq=$s
           done
           echo "api=$api" >> "$GITHUB_OUTPUT"
@@ -111,36 +117,38 @@ jobs:
         env:
           API: ${{ steps.now.outputs.api }}
         run: |
-          python3 tools/changed-apps --built published/built.txt > changed.txt
+          W=$RUNNER_TEMP/work && mkdir -p "$W"
+          python3 -I tools/changed-apps --built "$W/published/built.txt" > "$W/changed.txt"
           while IFS= read -r id; do
             echo "::group::$id"
-            sh tools/build-app --out out --published "published/apps-$API.txt" --built published/built.txt "apps/$id/app.txt"
-            python3 tools/reviewed --repo "$GITHUB_REPOSITORY" "out/$id"
+            sh tools/build-app --out "$W/out" --published "$W/published/apps-$API.txt" --built "$W/published/built.txt" "apps/$id/app.txt"
+            python3 -I tools/reviewed --repo "$GITHUB_REPOSITORY" "$W/out/$id"
             echo "::endgroup::"
-          done < changed.txt
+          done < "$W/changed.txt"
 
       - name: The lists, read back by the firmware's reader
         env:
           API: ${{ steps.now.outputs.api }}
           SEQ: ${{ steps.now.outputs.seq }}
         run: |
+          W=$RUNNER_TEMP/work && mkdir -p "$W"
           ac=$(sh tools/appcat-check-build firmware "$RUNNER_TEMP/appcat")
           for level in $(seq 1 "$API"); do
-            set -- --level "$level" --seq "$SEQ" --out lists --packs out --firmware firmware \
+            set -- --level "$level" --seq "$SEQ" --out "$W/lists" --packs "$W/out" --firmware firmware \
               --appcat-check "$ac" --repo "$GITHUB_REPOSITORY"
-            if [ -s "published/apps-$level.txt" ]; then
-              set -- "$@" --published "published/apps-$level.txt" --published-built published/built.txt
+            if [ -s "$W/published/apps-$level.txt" ]; then
+              set -- "$@" --published "$W/published/apps-$level.txt" --published-built "$W/published/built.txt"
             elif [ "$FIRST" = yes ]; then
               set -- "$@" --first
             fi
-            python3 tools/make-list "$@"
+            python3 -I tools/make-list "$@"
           done
 
       # For the job with the key: text, and nothing else
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lists
-          path: lists/apps-*.txt
+          path: ${{ runner.temp }}/work/lists/apps-*.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -149,9 +157,9 @@ jobs:
         with:
           name: files
           path: |
-            lists/assets.txt
-            lists/built.txt
-            lists/files/
+            ${{ runner.temp }}/work/lists/assets.txt
+            ${{ runner.temp }}/work/lists/built.txt
+            ${{ runner.temp }}/work/lists/files/
           if-no-files-found: error
           retention-days: 7
 
@@ -186,7 +194,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: lists
-          path: lists
+          path: ${{ runner.temp }}/work/lists
 
       - name: libcrypto's headers, for the firmware's reader of the list
         run: |
@@ -199,27 +207,28 @@ jobs:
       - name: Is the catalog set up to publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/ready --live "$GITHUB_REPOSITORY"
+        run: python3 -I tools/ready --live "$GITHUB_REPOSITORY"
 
       # The key is in this one step's environment, and in no other's
       - name: Sign each list, and verify what was signed
         env:
           CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
         run: |
+          W=$RUNNER_TEMP/work && mkdir -p "$W"
           ac=$(sh tools/appcat-check-build firmware "$RUNNER_TEMP/appcat")
-          mkdir signed
-          for list in lists/apps-*.txt; do
+          mkdir -p "$W/signed"
+          for list in "$W"/lists/apps-*.txt; do
             level=${list##*/apps-}
             level=${level%.txt}
-            sh tools/published --repo "$GITHUB_REPOSITORY" --level "$level" published
-            sh tools/sign-list --published "published/apps-$level.txt" --appcat-check "$ac" \
-              "$list" "signed/apps-$level.txt" "$level"
+            sh tools/published --repo "$GITHUB_REPOSITORY" --level "$level" "$W/published"
+            sh tools/sign-list --published "$W/published/apps-$level.txt" --appcat-check "$ac" \
+              "$list" "$W/signed/apps-$level.txt" "$level"
           done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed
-          path: signed/apps-*.txt
+          path: ${{ runner.temp }}/work/signed/apps-*.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -254,18 +263,19 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signed
-          path: signed
+          path: ${{ runner.temp }}/work/signed
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: files
-          path: lists
+          path: ${{ runner.temp }}/work/lists
 
       - name: Every file as the signed lists name it
         id: files
         run: |
-          tag=$(python3 tools/release-files --keys firmware/res/apps/keys --firmware firmware \
-            --assets lists/assets.txt release signed/apps-*.txt)
+          W=$RUNNER_TEMP/work && mkdir -p "$W"
+          tag=$(python3 -I tools/release-files --keys firmware/res/apps/keys --firmware firmware \
+            --assets "$W/lists/assets.txt" "$W/release" "$W"/signed/apps-*.txt)
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       # A draft first, so the latest release is never one with half its files
@@ -273,6 +283,7 @@ jobs:
         env:
           TAG: ${{ steps.files.outputs.tag }}
         run: |
-          gh release create "$TAG" release/* --target "$GITHUB_SHA" --draft \
+          W=$RUNNER_TEMP/work && mkdir -p "$W"
+          gh release create "$TAG" "$W"/release/* --target "$GITHUB_SHA" --draft \
             --title "Catalog $TAG" --notes "The store's signed lists (apps-<level>.txt) and the packs first published with them."
           gh release edit "$TAG" --draft=false --latest

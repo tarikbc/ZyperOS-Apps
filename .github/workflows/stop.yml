@@ -11,6 +11,11 @@
 # signature (the protected environment `catalog`, a list's text and nothing
 # else), the release (the one token that writes, and no key). One publish
 # at a time, across both workflows.
+#
+# Everything a job fetches, builds or is handed (the published lists, the
+# packs, another job's artifacts) goes under the runner's own temporary
+# folder, $RUNNER_TEMP/work, new with each job and outside the checkout: no
+# file that came from somewhere else lies among the tools that are run.
 name: stop
 
 on:
@@ -45,7 +50,7 @@ jobs:
       - name: Is the catalog set up to publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/ready --live "$GITHUB_REPOSITORY"
+        run: python3 -I tools/ready --live "$GITHUB_REPOSITORY"
 
       - name: Which ZyperOS the tools are from
         id: pin
@@ -70,26 +75,27 @@ jobs:
       # none has no handheld reading it
       - name: The published lists again, with today's stops
         run: |
+          W=$RUNNER_TEMP/work && mkdir -p "$W"
           api=$(sed -n 's/^#define ZY_API \([0-9][0-9]*\).*/\1/p' firmware/sdk/include/zyper/zyper.h | sed -n 1p)
           seq=0
           for level in $(seq 1 "$api"); do
-            sh tools/published --repo "$GITHUB_REPOSITORY" --level "$level" published
-            s=$(python3 tools/lib/catalog.py seq "published/apps-$level.txt")
+            sh tools/published --repo "$GITHUB_REPOSITORY" --level "$level" "$W/published"
+            s=$(python3 -I tools/lib/catalog.py seq "$W/published/apps-$level.txt")
             [ "$s" -le "$seq" ] || seq=$s
           done
           [ "$seq" -gt 0 ] || { echo "Nothing is published yet: there is no list to put a stop in."; exit 1; }
           ac=$(sh tools/appcat-check-build firmware "$RUNNER_TEMP/appcat")
           for level in $(seq 1 "$api"); do
-            [ -s "published/apps-$level.txt" ] || continue
-            python3 tools/make-list --published-only --level "$level" --seq "$((seq + 1))" --out lists \
+            [ -s "$W/published/apps-$level.txt" ] || continue
+            python3 -I tools/make-list --published-only --level "$level" --seq "$((seq + 1))" --out "$W/lists" \
               --firmware firmware --appcat-check "$ac" --repo "$GITHUB_REPOSITORY" \
-              --published "published/apps-$level.txt" --published-built published/built.txt
+              --published "$W/published/apps-$level.txt" --published-built "$W/published/built.txt"
           done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lists
-          path: lists/apps-*.txt
+          path: ${{ runner.temp }}/work/lists/apps-*.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -97,8 +103,8 @@ jobs:
         with:
           name: files
           path: |
-            lists/assets.txt
-            lists/built.txt
+            ${{ runner.temp }}/work/lists/assets.txt
+            ${{ runner.temp }}/work/lists/built.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -133,7 +139,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: lists
-          path: lists
+          path: ${{ runner.temp }}/work/lists
 
       - name: libcrypto's headers, for the firmware's reader of the list
         run: |
@@ -146,27 +152,28 @@ jobs:
       - name: Is the catalog set up to publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/ready --live "$GITHUB_REPOSITORY"
+        run: python3 -I tools/ready --live "$GITHUB_REPOSITORY"
 
       # The key is in this one step's environment, and in no other's
       - name: Sign each list, and verify what was signed
         env:
           CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
         run: |
+          W=$RUNNER_TEMP/work && mkdir -p "$W"
           ac=$(sh tools/appcat-check-build firmware "$RUNNER_TEMP/appcat")
-          mkdir signed
-          for list in lists/apps-*.txt; do
+          mkdir -p "$W/signed"
+          for list in "$W"/lists/apps-*.txt; do
             level=${list##*/apps-}
             level=${level%.txt}
-            sh tools/published --repo "$GITHUB_REPOSITORY" --level "$level" published
-            sh tools/sign-list --published "published/apps-$level.txt" --appcat-check "$ac" \
-              "$list" "signed/apps-$level.txt" "$level"
+            sh tools/published --repo "$GITHUB_REPOSITORY" --level "$level" "$W/published"
+            sh tools/sign-list --published "$W/published/apps-$level.txt" --appcat-check "$ac" \
+              "$list" "$W/signed/apps-$level.txt" "$level"
           done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed
-          path: signed/apps-*.txt
+          path: ${{ runner.temp }}/work/signed/apps-*.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -201,24 +208,26 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signed
-          path: signed
+          path: ${{ runner.temp }}/work/signed
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: files
-          path: lists
+          path: ${{ runner.temp }}/work/lists
 
       - name: The signed lists, verified
         id: files
         run: |
-          tag=$(python3 tools/release-files --keys firmware/res/apps/keys --firmware firmware \
-            --assets lists/assets.txt release signed/apps-*.txt)
+          W=$RUNNER_TEMP/work && mkdir -p "$W"
+          tag=$(python3 -I tools/release-files --keys firmware/res/apps/keys --firmware firmware \
+            --assets "$W/lists/assets.txt" "$W/release" "$W"/signed/apps-*.txt)
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: The release handhelds read
         env:
           TAG: ${{ steps.files.outputs.tag }}
         run: |
-          gh release create "$TAG" release/* --target "$GITHUB_SHA" --draft \
+          W=$RUNNER_TEMP/work && mkdir -p "$W"
+          gh release create "$TAG" "$W"/release/* --target "$GITHUB_SHA" --draft \
             --title "Catalog $TAG" --notes "The store's signed lists (apps-<level>.txt), with a stop or a left line changed."
           gh release edit "$TAG" --draft=false --latest

@@ -99,7 +99,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           LIST: ${{ steps.now.outputs.list }}
         run: |
-          python3 catalog/tools/entry-check --root pr --base "$BASE" --firmware firmware \
+          python3 -I catalog/tools/entry-check --root pr --base "$BASE" --firmware firmware \
             --published "$LIST" --built published/built.txt 2>&1 | tee entry.log
           kind=$(sed -n 's/^kind //p' entry.log | sed -n 1p)
           id=$(sed -n 's/^id //p' entry.log | sed -n 1p)
@@ -123,7 +123,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           ID: ${{ steps.entry.outputs.id }}
-        run: python3 catalog/tools/lint-app --firmware firmware "pr/apps/$ID/app.txt" "out/$ID"
+        run: python3 -I catalog/tools/lint-app --firmware firmware "pr/apps/$ID/app.txt" "out/$ID"
 
       # Off until the repository variable CATALOG_START_TEST is "yes". Two
       # things are missing today, and neither is the catalog's to fix: no
@@ -165,7 +165,7 @@ jobs:
         run: |
           mkdir -p "out/$ID" report comment
           [ -f "out/$ID/pack.txt" ] || cp "out/$ID.log/build.log" "out/$ID/build.log" 2> /dev/null || true
-          python3 catalog/tools/report --published "$LIST" --built published/built.txt \
+          python3 -I catalog/tools/report --published "$LIST" --built published/built.txt \
             "pr/apps/$ID/app.txt" "out/$ID"
           cp "out/$ID/report.md" "out/$ID/report.json" report/
           for f in shapes shapes.txt lint.txt start.txt check.txt icon.png; do
@@ -182,7 +182,7 @@ jobs:
           {
             printf '## The entry was refused\n\nNothing was fetched or built.\n\n```\n'
             tail -n 5 entry.log | while IFS= read -r line; do
-              python3 catalog/tools/lib/catalog.py clean "$line"
+              python3 -I catalog/tools/lib/catalog.py clean "$line"
             done | tr '`' "'"
             printf '```\n\n`tools/entry-check` says the same on your computer.\n'
           } > comment/report.md
@@ -219,7 +219,7 @@ jobs:
         env:
           ID: ${{ steps.entry.outputs.id }}
         run: |
-          python3 - "out/$ID/report.json" << 'EOF'
+          python3 -I - "out/$ID/report.json" << 'EOF'
           import json, sys
           report = json.load(open(sys.argv[1]))
           for check, result in sorted(report['checks'].items()):

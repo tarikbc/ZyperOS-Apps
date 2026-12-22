@@ -33,7 +33,7 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 LIB=$HERE/lib/catalog.py
-SHAPES=$(python3 "$LIB" shapes)
+SHAPES=$(python3 -I "$LIB" shapes)
 WAIT=20
 
 die() {
@@ -133,10 +133,10 @@ for s in $SHAPES; do
 	shape=${s%%:*} as=${s#*:}
 	bmp=$WORK/raw/$shape.bmp
 	# bmp-png opens a plain file alone, of 64 MB at most
-	if got=$(python3 "$LIB" bmp-png "$bmp" "$BUILT/shapes/$shape.png" 2> /dev/null); then
+	if got=$(python3 -I "$LIB" bmp-png "$bmp" "$BUILT/shapes/$shape.png" 2> /dev/null); then
 		# shellcheck disable=SC2086 # two numbers and a word, this script's own
 		set -- $got
-		sum=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$BUILT/shapes/$shape.png")
+		sum=$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$BUILT/shapes/$shape.png")
 		printf '%s %s %s %s %s %s %s\n' "$shape" "$as" "$shape.png" "$1" "$2" "$sum" "$3" >> "$BUILT/shapes.txt"
 		if [ "$3" = flat ]; then
 			printf '%s as %s: %s x %s, and it is one flat color\n' "$shape" "$as" "$1" "$2"
@@ -147,7 +147,7 @@ for s in $SHAPES; do
 	else
 		rm -f "$BUILT/shapes/$shape.png"
 		# One line of what the run said, cleaned: the app's own words
-		why=$(python3 "$LIB" last-line "$WORK/logs/$shape.log")
+		why=$(python3 -I "$LIB" last-line "$WORK/logs/$shape.log")
 		printf '%s %s none %s\n' "$shape" "$as" "${why:-no picture came}" >> "$BUILT/shapes.txt"
 		printf '%s as %s: no picture within %s s: %s\n' "$shape" "$as" "$WAIT" "${why:-no picture came}"
 		missing=$((missing + 1))

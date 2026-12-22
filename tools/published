@@ -69,7 +69,7 @@ if get "apps-$LEVEL.txt"; then
 	sh "$FW/tools/catalog-key.sh" verify "$OUT/apps-$LEVEL.txt" "${ZYPEROS_CATALOG_KEYS:-$FW/res/apps/keys}" ||
 		die "the published list does not verify: nothing is built on it"
 	get built.txt || die "the latest release has a list and no built.txt"
-	printf "published: level %s's list, seq %s\n" "$LEVEL" "$(python3 "$(dirname "$0")/lib/catalog.py" seq "$OUT/apps-$LEVEL.txt")"
+	printf "published: level %s's list, seq %s\n" "$LEVEL" "$(python3 -I "$(dirname "$0")/lib/catalog.py" seq "$OUT/apps-$LEVEL.txt")"
 else
 	: > "$OUT/apps-$LEVEL.txt"
 	[ -f "$OUT/built.txt" ] || : > "$OUT/built.txt"

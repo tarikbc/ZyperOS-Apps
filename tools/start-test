@@ -75,11 +75,11 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$BUILT" ] && [ -f "$BUILT/pack.txt" ] || die "which app? tools/start-test out/<id> (tools/build-app leaves it)"
 BUILT=$(cd "$BUILT" && pwd)
-ID=$(python3 "$LIB" fact "$BUILT/pack.txt" id)
+ID=$(python3 -I "$LIB" fact "$BUILT/pack.txt" id)
 case $ID in '' | *[!a-z0-9-]*) die "pack.txt names no app's id" ;; esac
-PACK=$BUILT/$(python3 "$LIB" fact "$BUILT/pack.txt" file)
-python3 "$LIB" plain "$BUILT" "${PACK##*/}" zyper.manifest && [ -f "$PACK" ] || die "no pack at $PACK"
-LIMIT=$(python3 "$LIB" manifest "$BUILT/zyper.manifest" memory)
+PACK=$BUILT/$(python3 -I "$LIB" fact "$BUILT/pack.txt" file)
+python3 -I "$LIB" plain "$BUILT" "${PACK##*/}" zyper.manifest && [ -f "$PACK" ] || die "no pack at $PACK"
+LIMIT=$(python3 -I "$LIB" manifest "$BUILT/zyper.manifest" memory)
 case $LIMIT in '') LIMIT=$MEMORY ;; *[!0-9]*) die "the manifest's memory line is no number" ;; esac
 # What it asks for, as words of a-z: they go into a command on the VM
 ALLOWED=$({
@@ -88,7 +88,7 @@ ALLOWED=$({
 } | tr '\n' ' ')
 
 if [ -n "$SKIP" ]; then
-	SKIP=$(python3 "$LIB" clean "$SKIP")
+	SKIP=$(python3 -I "$LIB" clean "$SKIP")
 	printf 'result skipped\nwhy %s\n' "$SKIP" > "$BUILT/start.txt"
 	printf 'start: skipped: %s\n' "$SKIP"
 	exit 0
@@ -133,7 +133,7 @@ digits() { case $1 in '' | *[!0-9]*) : ;; *) printf '%s\n' "$1" ;; esac; }
 # The last line of what a command on the VM said, cleaned
 said() {
 	vm ssh "$1" 2> /dev/null | head -c 65536 > "$WORK/said" || true
-	python3 "$LIB" last-line "$WORK/said"
+	python3 -I "$LIB" last-line "$WORK/said"
 }
 stop_app() { vm ssh 'kill -KILL $(cat /tmp/app.pid)' 2> /dev/null || true; }
 
@@ -155,7 +155,7 @@ fi
 vm ssh "mkdir -p $CARD/Apps/$ID && cat > $CARD/Apps/$ID/app.zyper" < "$PACK" ||
 	die "the pack did not reach the VM's card"
 if ! vm ssh "$ZY/zyapp extract $CARD/Apps/$ID/app.zyper $CARD/Apps/$ID" > "$WORK/extract.log" 2>&1; then
-	why=$(python3 "$LIB" last-line "$WORK/extract.log")
+	why=$(python3 -I "$LIB" last-line "$WORK/extract.log")
 	case $why in
 	*loop* | *squashfs* | *"No such device"* | *"not supported"*)
 		finish skipped "this QEMU image's kernel does not mount a pack ($why); the start is tried from the first release whose image does"

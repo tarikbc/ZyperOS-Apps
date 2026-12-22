@@ -71,8 +71,8 @@ KEYS=${ZYPEROS_CATALOG_KEYS:-$FW/res/apps/keys}
 export ZYPEROS_CATALOG_KEYS="$KEYS"
 
 if [ -n "$PUBLISHED" ]; then
-	new=$(python3 "$LIB" seq "$LIST")
-	old=$(python3 "$LIB" seq "$PUBLISHED")
+	new=$(python3 -I "$LIB" seq "$LIST")
+	old=$(python3 -I "$LIB" seq "$PUBLISHED")
 	[ "$new" -gt "$old" ] || die "the list's seq is $new, and the published list's is $old: a list that is not newer is not signed"
 fi
 
@@ -108,4 +108,4 @@ if [ -n "$APPCAT" ]; then
 	printf '%s\n' "$said"
 fi
 cp "$TMP/signed" "$OUT"
-printf 'signed: %s: seq %s, key %s\n' "$OUT" "$(python3 "$LIB" seq "$OUT")" "$(tail -n 1 "$OUT" | cut -d' ' -f2)"
+printf 'signed: %s: seq %s, key %s\n' "$OUT" "$(python3 -I "$LIB" seq "$OUT")" "$(tail -n 1 "$OUT" | cut -d' ' -f2)"
