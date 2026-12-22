@@ -27,7 +27,7 @@ before the install, with your reason beside it.
 | In `zyper.manifest` | What the app gets | |
 |---|---|---|
 | `asks rumble` | The motor. | |
-| `asks lights` | The LED lights. | |
+| `asks lights` | The LEDs. | |
 | `asks internet` | The network. | A maintainer decides an app's first use of it. |
 | `folder Books` | One folder at the top of the card, the player's own. | |
 | the folder picker | The folders the player picks, one at a time. No line in the manifest. | |
