@@ -63,6 +63,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # A catalog with a placeholder still in place publishes nothing
+      - name: Is the catalog set up to publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ready --live "$GITHUB_REPOSITORY"
+
       - name: Which ZyperOS the tools are from
         id: pin
         run: |
@@ -186,6 +192,14 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq pkg-config libssl-dev
+
+      # Asked again here, beside the key: no signature while sdk-image.txt
+      # or the ruleset still holds a placeholder, or GitHub does not hold
+      # main to the ruleset
+      - name: Is the catalog set up to publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ready --live "$GITHUB_REPOSITORY"
 
       # The key is in this one step's environment, and in no other's
       - name: Sign each list, and verify what was signed

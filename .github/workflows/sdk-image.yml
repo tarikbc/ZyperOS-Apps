@@ -8,7 +8,10 @@
 # other change.
 #
 # A pull request that changes sdk/ builds the image the same way and pushes
-# nothing, to try it. Its token only reads.
+# nothing, to try it. That is a job of its own, `try`, because it builds a
+# Dockerfile the pull request wrote: its token only reads, and it has no
+# right to this repository's packages. The job that pushes never runs for a
+# pull request.
 #
 # The image is built with docker itself, which the runner has: no action
 # that is not GitHub's own is used here.
@@ -34,7 +37,36 @@ defaults:
     shell: bash
 
 jobs:
+  try:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build, and the example packed twice inside it
+        run: |
+          base=$(sed -n 's/^base //p' sdk-image.txt | sed -n 1p)
+          fw=$(sed -n 's/^firmware //p' sdk-image.txt | sed -n 1p)
+          zero=0000000000000000000000000000000000000000
+          case $base in
+          *@sha256:$zero$zero | '') echo "sdk-image.txt: base is still the placeholder. Name a debian bookworm-slim image by its digest." >&2; exit 1 ;;
+          *@sha256:*) ;;
+          *) echo "sdk-image.txt: base is named by its digest (debian@sha256:...)" >&2; exit 1 ;;
+          esac
+          if ! printf '%s' "$fw" | grep -Eq '^[0-9a-f]{40}$' || [ "$fw" = "$zero" ]; then
+            echo "sdk-image.txt: firmware is still the placeholder. Name a commit of ZyperOS that has the SDK." >&2
+            exit 1
+          fi
+          docker build -f sdk/Dockerfile --build-arg "BASE=$base" --build-arg "FIRMWARE_COMMIT=$fw" -t sdk-try sdk
+          printf 'Built, not pushed. Its compiler: %s\n' "$(docker run --rm --network none sdk-try cat /opt/zyperos/TOOLCHAIN)"
+
   image:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -62,8 +94,7 @@ jobs:
             echo "sdk-image.txt: firmware is still the placeholder. Name a commit of ZyperOS that has the SDK." >&2
             exit 1
           fi
-          echo "base=$base" >> "$GITHUB_OUTPUT"
-          echo "firmware=$fw" >> "$GITHUB_OUTPUT"
+          printf 'base=%s\nfirmware=%s\n' "$base" "$fw" >> "$GITHUB_OUTPUT"
 
       - name: Build, and the example packed twice inside it
         env:
@@ -75,8 +106,8 @@ jobs:
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             -t "$IMAGE:$FIRMWARE" sdk
 
+      # The token is in this one step's environment
       - name: Push, and say the digest
-        if: github.event_name != 'pull_request'
         env:
           FIRMWARE: ${{ steps.from.outputs.firmware }}
           TOKEN: ${{ github.token }}
@@ -89,8 +120,8 @@ jobs:
             echo "The SDK's image is pushed. To build apps in it, a pull request changes this line of sdk-image.txt:"
             echo
             echo '```'
-            echo "image $digest"
+            printf 'image %s\n' "$digest"
             echo '```'
             echo
-            echo "Its compiler: $(docker run --rm "$IMAGE:$FIRMWARE" cat /opt/zyperos/TOOLCHAIN)"
+            printf 'Its compiler: %s\n' "$(docker run --rm --network none "$IMAGE:$FIRMWARE" cat /opt/zyperos/TOOLCHAIN)"
           } | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: CC0-1.0
+"""verdict: the status `checks` of a pull request, set from main.
+
+    tools/verdict --repo OWNER/NAME --run ID --head SHA --event EVENT
+                  --conclusion WORD --path FILE --run-url URL
+
+The checks of a pull request (.github/workflows/pr.yml) build and run a
+stranger's app, so they run with a token that only reads, and nothing they
+say of themselves is taken on trust: a pull request's workflow is the file
+of the pull request's own merge commit, and a pull request can change it.
+This is the other half. It runs after them from main's own copy of this
+file (.github/workflows/checks.yml, on workflow_run), checks out nothing of
+the pull request, and decides `checks` from what GitHub itself says:
+
+1. Which open pull request has SHA as its last commit. None: nothing is
+   set (a newer push has its own run).
+2. The files that pull request changes, asked of GitHub. An app's pull
+   request changes one file, apps/<id>/app.txt, and nothing else. Then, and
+   only then, the workflow and the tools that ran were main's own, since the
+   pull request could not have touched them, and their report is believed:
+   the run was pr.yml's, for a pull request, and ended well; its report is
+   this app's, of the commit the entry names at SHA, and says passed.
+   `checks` is success, or failure with the reason.
+3. A pull request that deletes one entry: success, the app leaves.
+4. A pull request that changes the catalog's own files and no app: success,
+   with the words that no app was checked. What holds such a change is its
+   code owner's review (.github/CODEOWNERS, rulesets/main.json), never this
+   status.
+5. A pull request that changes an app and anything else, or two apps:
+   failure. Whatever its own run reported is not read.
+
+Then one comment on the pull request, changed in place: the report the run
+left when the pull request is an app's alone, and otherwise only what this
+decided, in this tool's own words.
+
+It needs the GitHub CLI (gh) and a token that may read actions and write
+pull requests and commit statuses. It ends with 0 when it set a status or
+had none to set, whatever the status says.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+import catalog  # noqa: E402
+from catalog import Refused  # noqa: E402
+
+WORKFLOW = '.github/workflows/pr.yml'
+MARK = '<!-- zyperos-apps-report -->'
+GH = os.environ.get('CATALOG_GH', 'gh')
+LETTER = {'added': 'A', 'copied': 'A', 'modified': 'M', 'changed': 'M', 'removed': 'D'}
+
+
+def gh(*args, **kw):
+    done = subprocess.run((GH,) + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if done.returncode and not kw.get('may_fail'):
+        raise Refused('gh %s: %s' % (' '.join(args[:2]), catalog.clean(done.stderr.decode('utf-8', 'replace'))))
+    return done.returncode, done.stdout.decode('utf-8', 'replace')
+
+
+def changes_of(repo, number):
+    """What the pull request changes, as GitHub lists it: (letter, path)."""
+    _, out = gh('api', 'repos/%s/pulls/%d/files' % (repo, number), '--paginate', '--jq',
+                '.[] | [.status, .filename, (.previous_filename // "")] | @tsv')
+    changes = []
+    for line in out.split('\n'):
+        if not line:
+            continue
+        words = line.split('\t')
+        if len(words) != 3:
+            raise Refused('GitHub listed a changed file this cannot read')
+        status, name, before = words
+        if status == 'renamed':
+            changes += [('D', before), ('A', name)]
+        elif status in LETTER:
+            changes.append((LETTER[status], name))
+        else:
+            raise Refused('GitHub listed a file as "%s", which this does not know' % catalog.clean(status, 20))
+    return changes
+
+
+def app_verdict(a, app_id, tmp):
+    """Whether the run's report is to be believed and says passed: the
+    state, and one sentence."""
+    if a.event != 'pull_request' or a.path != WORKFLOW:
+        return 'failure', 'the run was not the pull request\'s checks (%s)' % WORKFLOW
+    if a.conclusion != 'success':
+        return 'failure', 'the checks did not pass: the report says which'
+    # The entry at the pull request's last commit, as text
+    _, text = gh('api', '-H', 'Accept: application/vnd.github.raw+json',
+                 'repos/%s/contents/apps/%s/app.txt?ref=%s' % (a.repo, app_id, a.head))
+    os.makedirs(os.path.join(tmp, 'entry', app_id))
+    path = os.path.join(tmp, 'entry', app_id, 'app.txt')
+    with open(path, 'w') as f:
+        f.write(text)
+    entry = catalog.read_entry(path)
+    if entry['id'] != app_id:
+        return 'failure', 'the entry\'s id is not its folder\'s name'
+    into = os.path.join(tmp, 'report')
+    rc, _ = gh('run', 'download', a.run, '--repo', a.repo, '--name', 'report-%s' % app_id, '--dir', into,
+               may_fail=True)
+    try:
+        with catalog.open_plain(os.path.join(into, 'report.json')) as f:
+            report = json.loads(f.read(1 << 20).decode('utf-8'))
+        of, commit, passed = report['id'], report['source']['commit'], report['passed']
+    except (OSError, ValueError, KeyError, TypeError, Refused):
+        return 'failure', 'the run left no report that reads'
+    if rc or of != app_id:
+        return 'failure', 'the run\'s report is not this app\'s'
+    if commit != entry['commit']:
+        return 'failure', 'the report is of another commit than the entry names'
+    if passed is not True:
+        return 'failure', 'the report did not pass'
+    return 'success', '%s: every check that ran passed' % app_id
+
+
+def main():
+    ap = argparse.ArgumentParser(add_help=False)
+    for name in ('--repo', '--run', '--head', '--event', '--conclusion', '--path', '--run-url'):
+        ap.add_argument(name, default='')
+    ap.add_argument('-h', '--help', action='store_true')
+    a = ap.parse_args()
+    if a.help or not (a.repo and a.run and a.head):
+        sys.stdout.write(__doc__)
+        return 0 if a.help else 2
+    if not re.match(r'[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\Z', a.repo) or not catalog.HEX40.match(a.head) \
+            or not a.run.isdigit():
+        raise Refused('a repository as OWNER/NAME, a run by its number, a commit by its full hash')
+    url = a.run_url if re.match(r'https://github\.com/[A-Za-z0-9._/-]+\Z', a.run_url) else ''
+
+    _, out = gh('api', 'repos/%s/pulls?state=open&per_page=100' % a.repo, '--paginate', '--jq',
+                '.[] | select(.head.sha == "%s") | .number' % a.head)
+    numbers = [int(n) for n in out.split() if n.isdigit()]
+    if len(numbers) != 1:
+        print('verdict: %d open pull requests end at %s: nothing set' % (len(numbers), a.head))
+        return 0
+    number = numbers[0]
+
+    tmp = tempfile.mkdtemp(prefix='verdict.')
+    try:
+        app_only = False
+        try:
+            kind, app_id = catalog.kind_of(changes_of(a.repo, number))
+            if kind == 'app':
+                app_only = True
+                state, why = app_verdict(a, app_id, tmp)
+            elif kind == 'leave':
+                app_only = True
+                state, why = 'success', '%s leaves the store' % app_id
+            else:
+                state, why = 'success', 'the catalog\'s own files: no app was checked, and a code owner reviews it'
+        except Refused as refused:
+            kind, state, why = 'refused', 'failure', catalog.clean(str(refused), 300)
+
+        args = ['api', '--method', 'POST', 'repos/%s/statuses/%s' % (a.repo, a.head), '-f', 'state=%s' % state,
+                '-f', 'context=checks', '-f', 'description=%s' % (why if len(why) <= 140 else why[:137] + '...')]
+        if url:
+            args += ['-f', 'target_url=%s' % url]
+        gh(*args)
+        print('verdict: #%d at %s: checks %s: %s' % (number, a.head[:12], state, why))
+
+        # The comment: the run's own report only when the run was main's
+        body = ''
+        if app_only:
+            into = os.path.join(tmp, 'comment')
+            gh('run', 'download', a.run, '--repo', a.repo, '--name', 'comment', '--dir', into, may_fail=True)
+            try:
+                with catalog.open_plain(os.path.join(into, 'report.md')) as f:
+                    body = f.read(60000).decode('utf-8', 'replace')
+            except (OSError, Refused):
+                body = ''
+        elif kind == 'catalog':
+            return 0            # a maintainer's own change: nothing to tell a maker
+        if not body or state == 'failure':
+            body = '## The checks: %s\n\n%s\n\n%s' % ('not passed' if state == 'failure' else 'passed',
+                                                      why[:1].upper() + why[1:] + '.', body)
+        body = body.replace(MARK, '') + '\n\n---\nThe checks of `%s`.%s\n\n%s\n' % (
+            a.head[:12], ' Their log and the pictures: %s' % url if url else '', MARK)
+        path = os.path.join(tmp, 'body.md')
+        with open(path, 'w') as f:
+            f.write(body)
+        _, out = gh('api', 'repos/%s/issues/%d/comments' % (a.repo, number), '--paginate', '--jq',
+                    '.[] | select(.user.type == "Bot" and (.body | contains("%s"))) | .id' % MARK)
+        ids = [w for w in out.split() if w.isdigit()]
+        if ids:
+            gh('api', '--method', 'PATCH', 'repos/%s/issues/comments/%s' % (a.repo, ids[0]), '-F', 'body=@%s' % path)
+        else:
+            gh('pr', 'comment', str(number), '--repo', a.repo, '--body-file', path)
+        return 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Refused as why:
+        sys.stderr.write('verdict: %s\n' % why)
+        sys.exit(1)

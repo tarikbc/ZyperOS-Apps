@@ -37,7 +37,7 @@ WORKFLOW = 'pr.yml'
 
 
 def gh(*args):
-    done = subprocess.run(('gh',) + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    done = subprocess.run((os.environ.get('CATALOG_GH', 'gh'),) + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if done.returncode:
         raise Refused('gh %s: %s' % (' '.join(args[:3]), done.stderr.decode('utf-8', 'replace').strip()))
     return done.stdout.decode('utf-8', 'replace')
@@ -51,6 +51,16 @@ def fetch_report(repo, commit, app_id, into):
         raise Refused('%s on main is the merge of %d pull requests, not of one: there is no report to hold '
                       'the pack to' % (commit, len(merged)))
     head = merged[0]['head']['sha']
+    if not catalog.HEX40.match(str(head)):
+        raise Refused('GitHub named no commit for pull request #%s' % merged[0].get('number'))
+    # Its status `checks` is the one tools/verdict set from main: a commit
+    # status by GitHub Actions' own account, which a pull request's job from
+    # a fork has no token to post. The newest one must say success.
+    said = gh('api', 'repos/%s/commits/%s/statuses' % (repo, head), '--paginate', '--jq',
+              '.[] | select(.context == "checks") | [.state, .creator.login] | @tsv').split('\n')[0].split('\t')
+    if said != ['success', 'github-actions[bot]']:
+        raise Refused('pull request #%s has no `checks` status from main that says success at %s: its report is '
+                      'not believed' % (merged[0]['number'], head))
     runs = json.loads(gh('api', 'repos/%s/actions/workflows/%s/runs?head_sha=%s&event=pull_request&status=success'
                          % (repo, WORKFLOW, head)))['workflow_runs']
     if not runs:
@@ -86,7 +96,11 @@ def main():
             commit = done.stdout.decode().strip()
             if done.returncode or not commit:
                 raise Refused('git does not say which commit of the catalog last changed apps/%s/app.txt' % pack['id'])
-        path, number = fetch_report(a.repo, commit, pack['id'], tmp)
+        try:
+            path, number = fetch_report(a.repo, commit, pack['id'], tmp)
+        except Refused:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
     try:
         with open(path, 'rb') as f:
             data = f.read(1 << 20)

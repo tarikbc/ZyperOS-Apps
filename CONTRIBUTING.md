@@ -43,6 +43,13 @@ the root cause and not a workaround, and every change with its check.
 - Every action in a workflow is pinned to a commit, with its version in a
   comment. A pull request's jobs get no secret and no token that can write.
   The job that holds the key reads a list and nothing else.
+- What a build or a run of an app leaves behind is a stranger's file: a
+  plain file and never a link, held to a size, its text cleaned before it
+  goes on a line of a report (`open_plain`, `clean` in
+  `tools/lib/catalog.py`). A tool writes text it did not make with
+  `printf '%s'`, never `echo`.
+- These files have a code owner, and a pull request that changes them needs
+  the owner's review (`.github/CODEOWNERS`).
 - Run the selftest, and say in the pull request what it printed:
 
   ```sh

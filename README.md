@@ -123,11 +123,15 @@ with who made it and why.
 | A report that an app is unsafe | ZyperBot or a maintainer stops it at once. |
 
 Here that is one required status on the pull request, `board/decision`,
-which the Board sets: pending while it waits, and during the 48 hours; green
-when the app may go out. The checks' own status must be green too. A pull
-request merges only with both (`rulesets/main.json`), and a new push to it
-has no status yet, so it is decided again. Nothing in this repository
-approves an app.
+which only the Board's own GitHub App can set: pending while it waits, and
+during the 48 hours; green when the app may go out. The status `checks` must
+be green too. It is not the pull request's own run that sets it: that run
+uses the pull request's copy of the workflow, which a pull request can
+change. `checks` is set from `main` after the run, and only for a pull
+request that changes one `app.txt` and nothing else
+([rulesets/README.md](rulesets/README.md) says what holds the rest). A pull
+request merges only with both, and a new push to it has no status yet, so
+it is decided again. Nothing in this repository approves an app.
 
 The merge publishes it (`.github/workflows/publish.yml`): the app is built
 again and must be the same bytes the report showed, the list is made, a job
@@ -166,7 +170,8 @@ sdk-image.txt         the container apps are built in, and the ZyperOS it is fro
 sdk/Dockerfile        that container
 tools/                the checks, the list and its signing; tools/selftest runs them all
 rulesets/main.json    main's rules, as GitHub imports them
-.github/workflows/    pr.yml, comment.yml, publish.yml, stop.yml, sdk-image.yml
+.github/CODEOWNERS    who must review a change to the catalog's own files
+.github/workflows/    pr.yml, checks.yml, publish.yml, stop.yml, sdk-image.yml
 ```
 
 No pack is kept here. The packs, the icons and the pictures are files of
@@ -198,10 +203,11 @@ a pull request's job.
 
 Once, when this repository goes up:
 
-1. Import `rulesets/main.json` (Settings, Rules, Rulesets, Import). Add the
-   Board's GitHub App to its bypass list, so it can write `stops.txt`,
-   `left.txt` and an entry's `board` line, and pin `board/decision` to that
-   app, so no other token's status counts.
+1. Put the Board's GitHub App's id in `rulesets/main.json`, where
+   `board/decision` has the placeholder `0`, and import the file (Settings,
+   Rules, Rulesets, Import). Add that app to its bypass list, so it can
+   write `stops.txt`, `left.txt` and an entry's `board` line.
+   [rulesets/README.md](rulesets/README.md) has the why.
 2. Make the environment `catalog`: deployments from `main` only, the secret
    `CATALOG_SIGNING_KEY` (the text of the key `tools/catalog-key.sh new`
    made, in the firmware). No reviewer: signing follows the approval.
@@ -211,6 +217,10 @@ Once, when this repository goes up:
    `CATALOG_FIRST_LIST` to `yes`, and remove it after the first release.
    Without it, a list with nothing published before it is refused: a `seq`
    that started again by mistake is a list every handheld would refuse.
+
+`tools/ready` says what of this is still missing. The jobs that build for
+the store, sign and publish run it first and stop on a placeholder: in
+`sdk-image.txt`, in the ruleset, or in the rules GitHub holds `main` to.
 
 `tools/selftest` runs the whole path on one computer, with a key it makes
 for the run and no network: see [CONTRIBUTING.md](CONTRIBUTING.md).

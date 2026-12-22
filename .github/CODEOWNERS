@@ -1,0 +1,15 @@
+# The catalog's own files have an owner, and main's rules require the
+# owner's review of any pull request that changes one (rulesets/main.json).
+# These are the files that decide what gets into the store: the workflows,
+# the tools they run, the rules of the branch, the container apps are built
+# in, and the two files that stop an app or say it left.
+#
+# An app's entry, apps/<id>/app.txt, has no owner here on purpose: the
+# ZyperOS Board decides it, by the status board/decision.
+/.github/        @tarikbc
+/tools/          @tarikbc
+/rulesets/       @tarikbc
+/sdk/            @tarikbc
+/sdk-image.txt   @tarikbc
+/stops.txt       @tarikbc
+/left.txt        @tarikbc

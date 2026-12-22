@@ -1,0 +1,54 @@
+# The status `checks` of a pull request, and the report as one comment.
+#
+# A pull request's own run (pr.yml) cannot be what gates a merge: GitHub
+# runs the workflow file of the pull request's merge commit there, which the
+# pull request can change. This workflow is the half that it cannot change.
+# It starts when that run ends, and GitHub runs it from main's copy of this
+# file, whatever the pull request holds. It checks out main and nothing
+# else, never the pull request, and runs none of its code.
+#
+# tools/verdict asks GitHub which files the pull request changes. Only when
+# that is one app.txt and nothing else were the workflow and the tools that
+# ran main's own, and only then is their report read: `checks` is set to
+# what it says. A pull request that changes an app and anything else gets
+# `checks` failed, whatever its own run said of itself.
+#
+# What it may write: the commit's status and the pull request's comment. It
+# reads the other run's artifacts, as a stranger's files.
+name: checks
+
+on:
+  workflow_run:
+    workflows: [app]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  verdict:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+      statuses: write
+    steps:
+      # main, as a workflow_run job is given it: the tools are main's
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Decide, set the status, comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          HEAD: ${{ github.event.workflow_run.head_sha }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          python3 tools/verdict --repo "$GITHUB_REPOSITORY" --run "$RUN" --head "$HEAD" --event "$EVENT" \
+            --conclusion "$CONCLUSION" --path "$WORKFLOW_PATH" --run-url "$RUN_URL"

@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: CC0-1.0
+"""ready: is this catalog set up to publish?
+
+    tools/ready [--root DIR] [--live OWNER/NAME]
+
+The repository starts with placeholders where only its maintainer can put
+the real thing, and a catalog that publishes with one of them still in
+place publishes without one of its locks. So the jobs that publish run this
+first, and the job that holds the key runs it again before it signs:
+
+- sdk-image.txt names the SDK's image and its base by a real digest, and a
+  real commit of ZyperOS.
+- rulesets/main.json requires the status `checks` from GitHub Actions
+  (integration 15368) and the status `board/decision` from the ZyperOS
+  Board's own GitHub App: its integration id is 0 in the file until the app
+  exists, and 0 is refused here. It requires a code owner's review.
+- .github/CODEOWNERS gives the catalog's own files an owner: the workflows,
+  the tools, the rules, the SDK's image, stops.txt and left.txt.
+
+A file in a repository says what the rules should be, not what they are. With
+--live it also asks GitHub for the rules that hold on the default branch now
+(the GitHub CLI, gh, and a token that reads the repository) and refuses
+unless both statuses are required there from those same two apps, and a
+code owner's review with them.
+
+It prints what is missing, a line each, and ends with 1; or "ready" and 0.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+import catalog  # noqa: E402
+
+ACTIONS = 15368          # GitHub Actions, as an integration: who sets `checks`
+OWNED = ('/.github/', '/tools/', '/rulesets/', '/sdk/', '/sdk-image.txt', '/stops.txt', '/left.txt')
+DIGEST = re.compile(r'[^@\s]+@sha256:([0-9a-f]{64})\Z')
+
+
+def of_file(root):
+    """What the repository's own files lack, and the two integration ids
+    the ruleset names."""
+    lacks = []
+    facts = catalog.read_facts(os.path.join(root, 'sdk-image.txt'))
+    for key in ('image', 'base'):
+        m = DIGEST.match(facts.get(key, ''))
+        if not m or m.group(1) == '0' * 64:
+            lacks.append('sdk-image.txt: %s is still the placeholder, or names no digest' % key)
+    if not catalog.HEX40.match(facts.get('firmware', '')) or facts.get('firmware') == '0' * 40:
+        lacks.append('sdk-image.txt: firmware is still the placeholder, or no commit')
+
+    board = None
+    try:
+        with catalog.open_plain(os.path.join(root, 'rulesets', 'main.json')) as f:
+            rules = json.loads(f.read(1 << 20).decode('utf-8'))
+        by_type = dict((r.get('type'), r.get('parameters') or {}) for r in rules.get('rules', []))
+        if rules.get('enforcement') != 'active':
+            lacks.append('rulesets/main.json: the ruleset is not active')
+        need = dict((c.get('context'), c.get('integration_id'))
+                    for c in by_type.get('required_status_checks', {}).get('required_status_checks', []))
+        if need.get('checks') != ACTIONS:
+            lacks.append('rulesets/main.json: `checks` is not required from GitHub Actions (integration %d)' % ACTIONS)
+        board = need.get('board/decision')
+        if not isinstance(board, int) or isinstance(board, bool) or board <= 0 or board == ACTIONS:
+            lacks.append('rulesets/main.json: `board/decision` has no integration id yet (it is the placeholder 0): '
+                         'the ZyperOS Board\'s GitHub App goes there, and until it does anyone who can post a '
+                         'status could approve an app')
+            board = None
+        if by_type.get('pull_request', {}).get('require_code_owner_review') is not True:
+            lacks.append('rulesets/main.json: a code owner\'s review is not required')
+    except (OSError, ValueError, AttributeError, catalog.Refused) as why:
+        lacks.append('rulesets/main.json cannot be read: %s' % why)
+
+    owned = set()
+    for line in catalog.lines_of(os.path.join(root, '.github', 'CODEOWNERS'), 65536):
+        words = line.split()
+        if len(words) >= 2 and not line.startswith('#') and all(w.startswith('@') for w in words[1:]):
+            owned.add(words[0])
+    for path in OWNED:
+        if path not in owned:
+            lacks.append('.github/CODEOWNERS gives %s no owner' % path)
+    return lacks, board
+
+
+def of_github(repo, board):
+    """What the rules GitHub holds the default branch to lack."""
+    if not re.match(r'[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\Z', repo):
+        return ['"%s" is no OWNER/NAME' % catalog.clean(repo, 60)]
+    gh = os.environ.get('CATALOG_GH', 'gh')
+    try:
+        done = subprocess.run([gh, 'api', 'repos/%s' % repo, '--jq', '.default_branch'],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        branch = done.stdout.decode('utf-8', 'replace').strip()
+        if done.returncode or not re.match(r'[A-Za-z0-9._/-]+\Z', branch):
+            return ['GitHub did not say which branch is the default: %s'
+                    % catalog.clean(done.stderr.decode('utf-8', 'replace'))]
+        done = subprocess.run([gh, 'api', 'repos/%s/rules/branches/%s' % (repo, branch)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if done.returncode:
+            return ['GitHub did not give the rules of %s: %s' % (branch, catalog.clean(done.stderr.decode('utf-8', 'replace')))]
+        live = json.loads(done.stdout.decode('utf-8'))
+        need, owner = {}, False
+        for rule in live:
+            params = rule.get('parameters') or {}
+            if rule.get('type') == 'required_status_checks':
+                for c in params.get('required_status_checks', []):
+                    need[c.get('context')] = c.get('integration_id')
+            if rule.get('type') == 'pull_request' and params.get('require_code_owner_review') is True:
+                owner = True
+    except (OSError, ValueError, AttributeError, TypeError) as why:
+        return ['the rules GitHub holds could not be read: %s' % why]
+    lacks = []
+    if need.get('checks') != ACTIONS:
+        lacks.append('on GitHub, %s does not require `checks` from GitHub Actions: import rulesets/main.json' % branch)
+    if board is None or need.get('board/decision') != board:
+        lacks.append('on GitHub, %s does not require `board/decision` from the app rulesets/main.json names' % branch)
+    if not owner:
+        lacks.append('on GitHub, %s does not require a code owner\'s review' % branch)
+    return lacks
+
+
+def main():
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument('--root')
+    ap.add_argument('--live')
+    ap.add_argument('-h', '--help', action='store_true')
+    a = ap.parse_args()
+    if a.help:
+        sys.stdout.write(__doc__)
+        return 0
+    root = os.path.abspath(a.root or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+    lacks, board = of_file(root)
+    if a.live and not lacks:
+        lacks += of_github(a.live, board)
+    for line in lacks:
+        print('not ready: %s' % line)
+    if lacks:
+        print('ready: no. Nothing is built for the store, signed or published until the %d above are set'
+              % len(lacks))
+        return 1
+    print('ready: sdk-image.txt, the ruleset and the code owners are set%s'
+          % (', and GitHub holds the branch to them' if a.live else ''))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except catalog.Refused as why:
+        sys.stderr.write('ready: %s\n' % why)
+        sys.exit(1)
