@@ -1,0 +1,15 @@
+# The GitHub Actions the workflows pin, each to a commit: Dependabot moves
+# the pins to each new release, one grouped pull request a month. The SDK's
+# image and its base are pinned by hand, in sdk-image.txt.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "Actions"

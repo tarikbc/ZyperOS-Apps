@@ -1,0 +1,210 @@
+# A stop, or an app that left, goes out at once.
+#
+# The ZyperOS Board writes stops.txt and left.txt on main when an app is
+# stopped, when it leaves, and when either is undone. A change to one of
+# them starts this: the list handhelds have now, with today's stop and left
+# lines and a seq one higher, signed and released. No 48 hours, no build,
+# no pull request: an app or a version that waits for its own publish waits
+# on (tools/make-list --published-only), and never holds a stop back.
+#
+# The jobs are publish.yml's, without the build: the lists (no secret), the
+# signature (the protected environment `catalog`, a list's text and nothing
+# else), the release (the one token that writes, and no key). One publish
+# at a time, across both workflows.
+name: stop
+
+on:
+  push:
+    branches: [main]
+    paths: ['stops.txt', 'left.txt']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catalog-publish
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lists:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ZYPEROS_FIRMWARE: ${{ github.workspace }}/firmware
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Which ZyperOS the tools are from
+        id: pin
+        run: |
+          fw=$(sed -n 's/^firmware //p' sdk-image.txt | sed -n 1p)
+          printf '%s' "$fw" | grep -Eq '^[0-9a-f]{40}$' || exit 1
+          echo "firmware=$fw" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tarikbc/ZyperOS
+          ref: ${{ steps.pin.outputs.firmware }}
+          path: firmware
+          persist-credentials: false
+
+      - name: libcrypto's headers, for the firmware's reader of the list
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libssl-dev
+
+      # Every level that has a published list gets its stop; a level with
+      # none has no handheld reading it
+      - name: The published lists again, with today's stops
+        run: |
+          api=$(sed -n 's/^#define ZY_API \([0-9][0-9]*\).*/\1/p' firmware/sdk/include/zyper/zyper.h | sed -n 1p)
+          seq=0
+          for level in $(seq 1 "$api"); do
+            sh tools/published --repo "$GITHUB_REPOSITORY" --level "$level" published
+            s=$(python3 tools/lib/catalog.py seq "published/apps-$level.txt")
+            [ "$s" -le "$seq" ] || seq=$s
+          done
+          [ "$seq" -gt 0 ] || { echo "Nothing is published yet: there is no list to put a stop in."; exit 1; }
+          ac=$(sh tools/appcat-check-build firmware "$RUNNER_TEMP/appcat")
+          for level in $(seq 1 "$api"); do
+            [ -s "published/apps-$level.txt" ] || continue
+            python3 tools/make-list --published-only --level "$level" --seq "$((seq + 1))" --out lists \
+              --firmware firmware --appcat-check "$ac" --repo "$GITHUB_REPOSITORY" \
+              --published "published/apps-$level.txt" --published-built published/built.txt
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lists
+          path: lists/apps-*.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: files
+          path: |
+            lists/assets.txt
+            lists/built.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    needs: lists
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: catalog
+    permissions:
+      contents: read
+    env:
+      ZYPEROS_FIRMWARE: ${{ github.workspace }}/firmware
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Which ZyperOS the tools are from
+        id: pin
+        run: |
+          fw=$(sed -n 's/^firmware //p' sdk-image.txt | sed -n 1p)
+          printf '%s' "$fw" | grep -Eq '^[0-9a-f]{40}$' || exit 1
+          echo "firmware=$fw" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tarikbc/ZyperOS
+          ref: ${{ steps.pin.outputs.firmware }}
+          path: firmware
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lists
+          path: lists
+
+      - name: libcrypto's headers, for the firmware's reader of the list
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libssl-dev
+
+      # The key is in this one step's environment, and in no other's
+      - name: Sign each list, and verify what was signed
+        env:
+          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+        run: |
+          ac=$(sh tools/appcat-check-build firmware "$RUNNER_TEMP/appcat")
+          mkdir signed
+          for list in lists/apps-*.txt; do
+            level=${list##*/apps-}
+            level=${level%.txt}
+            sh tools/published --repo "$GITHUB_REPOSITORY" --level "$level" published
+            sh tools/sign-list --published "published/apps-$level.txt" --appcat-check "$ac" \
+              "$list" "signed/apps-$level.txt" "$level"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: signed/apps-*.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Which ZyperOS the tools are from
+        id: pin
+        run: |
+          fw=$(sed -n 's/^firmware //p' sdk-image.txt | sed -n 1p)
+          printf '%s' "$fw" | grep -Eq '^[0-9a-f]{40}$' || exit 1
+          echo "firmware=$fw" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tarikbc/ZyperOS
+          ref: ${{ steps.pin.outputs.firmware }}
+          path: firmware
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed
+          path: signed
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: files
+          path: lists
+
+      - name: The signed lists, verified
+        id: files
+        run: |
+          tag=$(python3 tools/release-files --keys firmware/res/apps/keys --firmware firmware \
+            --assets lists/assets.txt release signed/apps-*.txt)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: The release handhelds read
+        env:
+          TAG: ${{ steps.files.outputs.tag }}
+        run: |
+          gh release create "$TAG" release/* --target "$GITHUB_SHA" --draft \
+            --title "Catalog $TAG" --notes "The store's signed lists (apps-<level>.txt), with a stop or a left line changed."
+          gh release edit "$TAG" --draft=false --latest

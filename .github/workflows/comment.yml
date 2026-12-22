@@ -1,0 +1,71 @@
+# The report of a pull request's checks, as one comment on it.
+#
+# The checks (pr.yml) run with a token that only reads, so they cannot
+# comment. This runs after them, from main, with the one right it needs to
+# write: pull requests. It checks out nothing, the pull request's code least
+# of all, and runs nothing of it. What it takes from the checks' run is one
+# small artifact, written by a job that built a stranger's code, so it is
+# read as a stranger's: the pull request's number must be a number, and must
+# be an open pull request whose last commit is the one the checks ran for;
+# the report is posted as text, held to a size.
+#
+# `actions: read` is there to fetch that artifact from the other run, and
+# reads only.
+name: report
+
+on:
+  workflow_run:
+    workflows: [app]
+    types: [completed]
+
+permissions:
+  pull-requests: write
+  actions: read
+
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+      HEAD: ${{ github.event.workflow_run.head_sha }}
+      RUN_URL: ${{ github.event.workflow_run.html_url }}
+    steps:
+      - name: The report, from the checks' run
+        id: get
+        run: |
+          if ! gh run download "$RUN" --repo "$REPO" --name comment --dir got 2> /dev/null; then
+            echo "The run left no report: nothing to say."
+            exit 0
+          fi
+          # Two plain files and nothing else
+          [ -f got/number ] && [ ! -L got/number ] && [ -f got/report.md ] && [ ! -L got/report.md ] || exit 0
+          n=$(head -c 12 got/number | tr -d '\n')
+          case $n in '' | *[!0-9]*) echo "The number is no number."; exit 0 ;; esac
+          at=$(gh api "repos/$REPO/pulls/$n" --jq 'select(.state == "open") | .head.sha')
+          if [ "$at" != "$HEAD" ]; then
+            echo "Pull request #$n is not open at $HEAD: a newer push has its own run."
+            exit 0
+          fi
+          echo "number=$n" >> "$GITHUB_OUTPUT"
+
+      - name: One comment, changed in place
+        if: steps.get.outputs.number != ''
+        env:
+          N: ${{ steps.get.outputs.number }}
+        run: |
+          {
+            head -c 60000 got/report.md
+            printf '\n\n---\nThe checks of `%s`. Their log and the pictures: %s\n\n' "$(printf '%s' "$HEAD" | cut -c1-12)" "$RUN_URL"
+            printf '<!-- zyperos-apps-report -->\n'
+          } > body.md
+          id=$(gh api "repos/$REPO/issues/$N/comments" --paginate \
+            --jq '.[] | select(.user.type == "Bot" and (.body | contains("<!-- zyperos-apps-report -->"))) | .id' | sed -n 1p)
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$REPO/issues/comments/$id" -F body=@body.md > /dev/null
+          else
+            gh pr comment "$N" --repo "$REPO" --body-file body.md
+          fi

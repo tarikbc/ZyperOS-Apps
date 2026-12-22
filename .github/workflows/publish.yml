@@ -1,0 +1,264 @@
+# A merged app goes into the store.
+#
+# A change to apps/ on main starts it. Three jobs, each with only what its
+# step needs:
+#
+#   build    Every app whose entry names a commit the store was not
+#            published from is built again, the same way the pull request
+#            built it, and must be the same bytes the pull request's report
+#            showed (tools/reviewed): what was approved is what goes out.
+#            Then the lists, one for each API level, read back by the
+#            firmware's reader. No secret; a token that reads.
+#   sign     In the protected environment `catalog`, which holds the key.
+#            It gets the lists' text and nothing else: no pack, no source,
+#            no picture, and it runs nothing an app's maker wrote. It signs,
+#            verifies, and hands the signed lists on. A token that reads.
+#   release  Verifies the signed lists against the public keys every image
+#            carries and each file against the signed lists, then makes the
+#            release handhelds read: the lists, the new packs, their icons
+#            and pictures, marked latest. The one token that writes, and no
+#            key.
+#
+# The 48 hours and the yes are before the merge: the required status
+# board/decision on the pull request (rulesets/README.md). Nothing here asks
+# again.
+#
+# Publishing is one at a time, a stop included (stop.yml shares the group):
+# each run reads the list the one before it published.
+name: publish
+
+on:
+  push:
+    branches: [main]
+    paths: ['apps/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catalog-publish
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    env:
+      ZYPEROS_FIRMWARE: ${{ github.workspace }}/firmware
+      GH_TOKEN: ${{ github.token }}
+      FIRST: ${{ vars.CATALOG_FIRST_LIST }}
+    steps:
+      # With its history: tools/reviewed asks git which commit last changed an entry
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Which ZyperOS the tools are from
+        id: pin
+        run: |
+          fw=$(sed -n 's/^firmware //p' sdk-image.txt | sed -n 1p)
+          if ! printf '%s' "$fw" | grep -Eq '^[0-9a-f]{40}$' || [ "$fw" = 0000000000000000000000000000000000000000 ]; then
+            echo "sdk-image.txt names no commit of ZyperOS yet (its firmware line is the placeholder)" >&2
+            exit 1
+          fi
+          echo "firmware=$fw" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tarikbc/ZyperOS
+          ref: ${{ steps.pin.outputs.firmware }}
+          path: firmware
+          persist-credentials: false
+
+      - name: libcrypto's headers, for the firmware's reader of the list
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libssl-dev
+
+      # One list for each API level the SDK has; one seq for them all, one
+      # higher than the highest published
+      - name: What handhelds have now
+        id: now
+        run: |
+          api=$(sed -n 's/^#define ZY_API \([0-9][0-9]*\).*/\1/p' firmware/sdk/include/zyper/zyper.h | sed -n 1p)
+          seq=0
+          for level in $(seq 1 "$api"); do
+            sh tools/published --repo "$GITHUB_REPOSITORY" --level "$level" published
+            s=$(python3 tools/lib/catalog.py seq "published/apps-$level.txt")
+            [ "$s" -le "$seq" ] || seq=$s
+          done
+          echo "api=$api" >> "$GITHUB_OUTPUT"
+          echo "seq=$((seq + 1))" >> "$GITHUB_OUTPUT"
+
+      # The list of the highest API level has every app the store offers
+      - name: Build what changed, and hold each pack to its pull request's report
+        env:
+          API: ${{ steps.now.outputs.api }}
+        run: |
+          python3 tools/changed-apps --built published/built.txt > changed.txt
+          while IFS= read -r id; do
+            echo "::group::$id"
+            sh tools/build-app --out out --published "published/apps-$API.txt" --built published/built.txt "apps/$id/app.txt"
+            python3 tools/reviewed --repo "$GITHUB_REPOSITORY" "out/$id"
+            echo "::endgroup::"
+          done < changed.txt
+
+      - name: The lists, read back by the firmware's reader
+        env:
+          API: ${{ steps.now.outputs.api }}
+          SEQ: ${{ steps.now.outputs.seq }}
+        run: |
+          ac=$(sh tools/appcat-check-build firmware "$RUNNER_TEMP/appcat")
+          for level in $(seq 1 "$API"); do
+            set -- --level "$level" --seq "$SEQ" --out lists --packs out --firmware firmware \
+              --appcat-check "$ac" --repo "$GITHUB_REPOSITORY"
+            if [ -s "published/apps-$level.txt" ]; then
+              set -- "$@" --published "published/apps-$level.txt" --published-built published/built.txt
+            elif [ "$FIRST" = yes ]; then
+              set -- "$@" --first
+            fi
+            python3 tools/make-list "$@"
+          done
+
+      # For the job with the key: text, and nothing else
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lists
+          path: lists/apps-*.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      # For the job with the token: the new files, and what each must be
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: files
+          path: |
+            lists/assets.txt
+            lists/built.txt
+            lists/files/
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: catalog
+    permissions:
+      contents: read
+    env:
+      ZYPEROS_FIRMWARE: ${{ github.workspace }}/firmware
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Which ZyperOS the tools are from
+        id: pin
+        run: |
+          fw=$(sed -n 's/^firmware //p' sdk-image.txt | sed -n 1p)
+          printf '%s' "$fw" | grep -Eq '^[0-9a-f]{40}$' || exit 1
+          echo "firmware=$fw" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tarikbc/ZyperOS
+          ref: ${{ steps.pin.outputs.firmware }}
+          path: firmware
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lists
+          path: lists
+
+      - name: libcrypto's headers, for the firmware's reader of the list
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libssl-dev
+
+      # The key is in this one step's environment, and in no other's
+      - name: Sign each list, and verify what was signed
+        env:
+          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+        run: |
+          ac=$(sh tools/appcat-check-build firmware "$RUNNER_TEMP/appcat")
+          mkdir signed
+          for list in lists/apps-*.txt; do
+            level=${list##*/apps-}
+            level=${level%.txt}
+            sh tools/published --repo "$GITHUB_REPOSITORY" --level "$level" published
+            sh tools/sign-list --published "published/apps-$level.txt" --appcat-check "$ac" \
+              "$list" "signed/apps-$level.txt" "$level"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: signed/apps-*.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Which ZyperOS the tools are from
+        id: pin
+        run: |
+          fw=$(sed -n 's/^firmware //p' sdk-image.txt | sed -n 1p)
+          printf '%s' "$fw" | grep -Eq '^[0-9a-f]{40}$' || exit 1
+          echo "firmware=$fw" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tarikbc/ZyperOS
+          ref: ${{ steps.pin.outputs.firmware }}
+          path: firmware
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed
+          path: signed
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: files
+          path: lists
+
+      - name: Every file as the signed lists name it
+        id: files
+        run: |
+          tag=$(python3 tools/release-files --keys firmware/res/apps/keys --firmware firmware \
+            --assets lists/assets.txt release signed/apps-*.txt)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # A draft first, so the latest release is never one with half its files
+      - name: The release handhelds read
+        env:
+          TAG: ${{ steps.files.outputs.tag }}
+        run: |
+          gh release create "$TAG" release/* --target "$GITHUB_SHA" --draft \
+            --title "Catalog $TAG" --notes "The store's signed lists (apps-<level>.txt) and the packs first published with them."
+          gh release edit "$TAG" --draft=false --latest

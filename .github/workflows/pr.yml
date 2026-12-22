@@ -1,0 +1,215 @@
+# The checks of a pull request (README.md, "What is checked"): the entry,
+# the build from source, twice, the lint, the start in the box, pictures at
+# three shapes, and a report.
+#
+# What a pull request's job may do here, and no more: read. It has no
+# secret, and its token only reads this repository. The tools that judge are
+# main's own, checked out apart from the pull request, which is read as
+# data: one app.txt. The app's code is compiled and run only in the SDK's
+# container, with no network.
+#
+# This job is the required status "checks". The other one, "board/decision",
+# is the ZyperOS Board's to set (rulesets/README.md). The report goes to the
+# pull request as a comment from another workflow (comment.yml), which has
+# the token that may comment and never sees the pull request's code.
+#
+# A pull request that changes the catalog's own files and no app passes
+# here with nothing built: tools/selftest is its check, and its author runs
+# it (CONTRIBUTING.md).
+name: app
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    name: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ZYPEROS_FIRMWARE: ${{ github.workspace }}/firmware
+    steps:
+      # The catalog as main has it: its tools, its stops.txt, its sdk-image.txt
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: catalog
+          persist-credentials: false
+
+      # The pull request, merged, with its history: read, never run
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: pr
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Which ZyperOS the tools are from
+        id: pin
+        run: |
+          fw=$(sed -n 's/^firmware //p' catalog/sdk-image.txt | sed -n 1p)
+          if ! printf '%s' "$fw" | grep -Eq '^[0-9a-f]{40}$' || [ "$fw" = 0000000000000000000000000000000000000000 ]; then
+            echo "sdk-image.txt names no commit of ZyperOS yet (its firmware line is the placeholder)" >&2
+            exit 1
+          fi
+          echo "firmware=$fw" >> "$GITHUB_OUTPUT"
+
+      # The firmware's own tools: zyper's rules, catalog-key.sh, appcat-check,
+      # qemu-run.sh, the public keys
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tarikbc/ZyperOS
+          ref: ${{ steps.pin.outputs.firmware }}
+          path: firmware
+          persist-credentials: false
+
+      # The list of the highest API level has every app the store offers
+      - name: The published list
+        id: now
+        run: |
+          api=$(sed -n 's/^#define ZY_API \([0-9][0-9]*\).*/\1/p' firmware/sdk/include/zyper/zyper.h | sed -n 1p)
+          sh catalog/tools/published --repo "$GITHUB_REPOSITORY" --level "$api" published
+          echo "list=published/apps-$api.txt" >> "$GITHUB_OUTPUT"
+
+      - name: The entry
+        id: entry
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          LIST: ${{ steps.now.outputs.list }}
+        run: |
+          python3 catalog/tools/entry-check --root pr --base "$BASE" --firmware firmware \
+            --published "$LIST" --built published/built.txt 2>&1 | tee entry.log
+          echo "kind=$(sed -n 's/^kind //p' entry.log | sed -n 1p)" >> "$GITHUB_OUTPUT"
+          echo "id=$(sed -n 's/^id //p' entry.log | sed -n 1p)" >> "$GITHUB_OUTPUT"
+
+      - name: Build from source, twice
+        id: build
+        if: steps.entry.outputs.kind == 'app'
+        env:
+          ID: ${{ steps.entry.outputs.id }}
+          LIST: ${{ steps.now.outputs.list }}
+        run: |
+          mkdir -p "out/$ID.log"
+          sh catalog/tools/build-app --root catalog --out out \
+            --published "$LIST" --built published/built.txt \
+            "pr/apps/$ID/app.txt" 2>&1 | tee "out/$ID.log/build.log"
+
+      - name: Lint
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          ID: ${{ steps.entry.outputs.id }}
+        run: python3 catalog/tools/lint-app --firmware firmware "pr/apps/$ID/app.txt" "out/$ID"
+
+      # Off until the repository variable CATALOG_START_TEST is "yes". Two
+      # things are missing today, and neither is the catalog's to fix: no
+      # released QEMU image has the parts that start an app, and
+      # qemu-run.sh is written for a Mac (Apple's hypervisor, a Mac's
+      # folders), so it has not started a VM on a runner. Off, the report
+      # says the start was skipped and why, and flags it for a maintainer;
+      # it never says passed. On, the VM starts through the image's U-Boot,
+      # the one way qemu-run.sh has that runs on QEMU's own CPU.
+      - name: Start, in the release's QEMU image
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          ID: ${{ steps.entry.outputs.id }}
+          ON: ${{ vars.CATALOG_START_TEST }}
+          ZYPEROS_QEMU_HOME: ${{ runner.temp }}/zyperos-qemu
+          ZYPEROS_QEMU_UBOOT: 1
+        run: |
+          if [ "$ON" != yes ]; then
+            sh catalog/tools/start-test --skip "the start test is off in this repository until a release's QEMU image starts apps and runs on a runner" "out/$ID"
+            exit 0
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-arm netcat-openbsd openssh-client
+          sh firmware/tools/qemu-run.sh fetch
+          sh catalog/tools/start-test "out/$ID"
+
+      - name: Pictures at three shapes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          ID: ${{ steps.entry.outputs.id }}
+        run: sh catalog/tools/shots "out/$ID"
+
+      - name: The report
+        id: report
+        if: ${{ !cancelled() && steps.entry.outputs.kind == 'app' }}
+        env:
+          ID: ${{ steps.entry.outputs.id }}
+          LIST: ${{ steps.now.outputs.list }}
+        run: |
+          mkdir -p "out/$ID" report comment
+          [ -f "out/$ID/pack.txt" ] || cp "out/$ID.log/build.log" "out/$ID/build.log" 2> /dev/null || true
+          python3 catalog/tools/report --published "$LIST" --built published/built.txt \
+            "pr/apps/$ID/app.txt" "out/$ID"
+          cp "out/$ID/report.md" "out/$ID/report.json" report/
+          for f in shapes shapes.txt lint.txt start.txt check.txt icon.png; do
+            [ ! -e "out/$ID/$f" ] || cp -R "out/$ID/$f" report/
+          done
+          cp "out/$ID/report.md" comment/report.md
+
+      - name: A refused entry's note
+        if: ${{ failure() && steps.entry.outcome == 'failure' }}
+        run: |
+          mkdir -p comment
+          {
+            printf '## The entry was refused\n\nNothing was fetched or built.\n\n```\n'
+            tail -n 5 entry.log | sed 's/```/~~~/g'
+            printf '```\n\n`tools/entry-check` says the same on your computer.\n'
+          } > comment/report.md
+
+      - name: A leaving app's note
+        if: steps.entry.outputs.kind == 'leave'
+        env:
+          ID: ${{ steps.entry.outputs.id }}
+        run: |
+          mkdir -p comment
+          printf '## %s leaves the store\n\nOnce this merges it is no longer offered. Copies on handhelds keep working, and say No longer in the store.\n' "$ID" > comment/report.md
+
+      # What comment.yml posts: the report's text and which pull request it
+      # is for. That workflow trusts neither: it checks the number against
+      # this run's commit, and posts the text as text.
+      - name: The pull request's number, for the comment
+        if: ${{ !cancelled() && hashFiles('comment/report.md') != '' }}
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: echo "$NUMBER" > comment/number
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && hashFiles('comment/report.md') != '' }}
+        with:
+          name: comment
+          path: comment/
+          retention-days: 7
+
+      # What the publish job holds the merged app to (tools/reviewed), and
+      # what the Board reads: kept as long as an artifact can be
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.report.outcome == 'success' }}
+        with:
+          name: report-${{ steps.entry.outputs.id }}
+          path: report/
+          retention-days: 90
+
+      - name: The verdict
+        if: ${{ !cancelled() && steps.entry.outputs.kind == 'app' }}
+        env:
+          ID: ${{ steps.entry.outputs.id }}
+        run: |
+          python3 - "out/$ID/report.json" << 'EOF'
+          import json, sys
+          report = json.load(open(sys.argv[1]))
+          for check, result in sorted(report['checks'].items()):
+              print('%-9s %s' % (check, result))
+          sys.exit(0 if report['passed'] is True else 1)
+          EOF
