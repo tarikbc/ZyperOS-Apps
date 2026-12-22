@@ -22,7 +22,9 @@
 # - It verifies its own output: the signature against the public keys every
 #   image carries (res/apps/keys in the checkout, or $ZYPEROS_CATALOG_KEYS),
 #   and with --appcat-check the whole list by the firmware's reader, for a
-#   handheld of LEVEL (1 unless said). A list that fails is removed.
+#   handheld of LEVEL (1 unless said): its verdict must be OK, and by its
+#   --keep a handheld whose card keeps the published list must keep this one
+#   in its place. A list that fails is not written.
 #
 # This job reads a list's text and nothing else: no pack, no source, no
 # picture. Keep it so.
@@ -104,8 +106,22 @@ sh "$FW/tools/catalog-key.sh" verify "$TMP/signed" "$KEYS" > "$TMP/verify.log" 2
 n=$(wc -c < "$LIST" | tr -d ' ')
 head -c "$n" "$TMP/signed" | cmp -s - "$LIST" || die "the signed list is not the list with a line added: nothing written"
 if [ -n "$APPCAT" ]; then
-	said=$("$APPCAT" "$TMP/signed" "$KEYS" "$LEVEL" 2>&1) || die "the firmware's reader refuses the signed list: $said"
-	printf '%s\n' "$said"
+	# The reader's first line is its verdict: OK for a list a key in KEYS
+	# signed, and for nothing else
+	said=$("$APPCAT" "$TMP/signed" "$KEYS" "$LEVEL" 2>&1 | sed -n 1p)
+	case $said in
+	"OK: "*) printf '%s\n' "$said" ;;
+	*) die "the firmware's reader refuses the signed list: $said" ;;
+	esac
+	# And a handheld that keeps the published list would keep this one in
+	# its place: appcat_keep itself, on a card made for the question
+	kept=-
+	[ -z "$PUBLISHED" ] || [ ! -s "$PUBLISHED" ] || kept=$PUBLISHED
+	said=$("$APPCAT" --keep "$kept" "$TMP/signed" "$KEYS" "$LEVEL" 2>&1 | sed -n 1p)
+	case $said in
+	"KEPT: "*) printf 'a handheld keeps it: %s\n' "$said" ;;
+	*) die "a handheld that keeps the published list would not keep this one: $said" ;;
+	esac
 fi
 cp "$TMP/signed" "$OUT"
 printf 'signed: %s: seq %s, key %s\n' "$OUT" "$(python3 -I "$LIB" seq "$OUT")" "$(tail -n 1 "$OUT" | cut -d' ' -f2)"
