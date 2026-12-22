@@ -1,0 +1,48 @@
+#!/bin/sh
+# SPDX-License-Identifier: CC0-1.0
+# appcat-check-build: the firmware's reader of the store's list, built for
+# this computer.
+#
+#     tools/appcat-check-build FIRMWARE OUT_DIR
+#
+# FIRMWARE is a ZyperOS checkout. The program is built by that repository's
+# own make rule (mk/checks/check-appcat.mk), which this reads and does not
+# copy: its sources and its compiler's line are the firmware's, whatever
+# they become. The rule writes build-native/appcat-check under the folder
+# make runs in, so make runs in OUT_DIR, where src and tools are links into
+# the checkout: nothing is written in FIRMWARE.
+#
+# It prints the program's path: OUT_DIR/build-native/appcat-check. It needs
+# make, a C compiler, pkg-config and OpenSSL's libcrypto with its headers
+# (libssl-dev on Debian or Ubuntu, openssl@3 from Homebrew on a Mac); the
+# firmware's rule builds a program that only says "skipped" where there is
+# no libcrypto, and that is refused here.
+set -eu
+
+die() {
+	echo "appcat-check-build: $*" >&2
+	exit 1
+}
+
+FW=${1:-}
+OUT=${2:-}
+[ -n "$FW" ] && [ -n "$OUT" ] || die "usage: tools/appcat-check-build FIRMWARE OUT_DIR"
+FW=$(cd "$FW" && pwd)
+RULE=$FW/mk/checks/check-appcat.mk
+[ -f "$RULE" ] && [ -f "$FW/tools/appcat-check.c" ] ||
+	die "$FW has no mk/checks/check-appcat.mk and tools/appcat-check.c: is it a ZyperOS checkout with the app store's reader?"
+pkg-config --exists libcrypto 2> /dev/null || die "no libcrypto here (pkg-config --exists libcrypto): the reader checks a signature with it"
+mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd)
+ln -sfn "$FW/src" "$OUT/src"
+ln -sfn "$FW/tools" "$OUT/tools"
+# What the rule takes from the firmware's Makefile: the list of checks it
+# adds itself to, the target that is always made again, and the sanitizers'
+# flags, which a robot's reader does without
+printf 'CHECKS :=\nMEDIA_SAN :=\nFORCE:\n.PHONY: FORCE\ninclude %s\n' "$RULE" > "$OUT/Makefile"
+make -s -C "$OUT" build-native/appcat-check > "$OUT/build.log" 2>&1 || {
+	cat "$OUT/build.log" >&2
+	die "the firmware's rule did not build appcat-check"
+}
+head -c 2 "$OUT/build-native/appcat-check" | grep -q '#!' && die "the rule built its stand-in for a computer with no libcrypto"
+echo "$OUT/build-native/appcat-check"

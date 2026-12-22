@@ -1,0 +1,111 @@
+#!/bin/sh
+# SPDX-License-Identifier: CC0-1.0
+# sign-list: the store's key on a list.
+#
+#     tools/sign-list [--published LIST] [--appcat-check PROGRAM] LIST OUT [LEVEL]
+#
+# LIST is what tools/make-list wrote, OUT the same bytes with their `sign`
+# line. The signing is the firmware's own tool, tools/catalog-key.sh sign in
+# the ZyperOS checkout at $ZYPEROS_FIRMWARE: this adds what is the catalog's
+# to hold.
+#
+# - It refuses to run for a pull request, by what the job says of itself
+#   (GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_HEAD_REF). The key is never in a
+#   pull request's job anyway; this is the second lock.
+# - The key comes from the environment and from nowhere else:
+#   ZYPEROS_CATALOG_KEY names its file, or CATALOG_SIGNING_KEY holds its text
+#   (the protected environment's secret), which is written to a file only
+#   this user reads, for the time of the signing, and removed.
+# - With --published, the last list handhelds have: a list whose seq is not
+#   higher is not signed. A handheld would refuse it, and a signed old list
+#   is what an attacker wants.
+# - It verifies its own output: the signature against the public keys every
+#   image carries (res/apps/keys in the checkout, or $ZYPEROS_CATALOG_KEYS),
+#   and with --appcat-check the whole list by the firmware's reader, for a
+#   handheld of LEVEL (1 unless said). A list that fails is removed.
+#
+# This job reads a list's text and nothing else: no pack, no source, no
+# picture. Keep it so.
+set -eu
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+LIB=$HERE/lib/catalog.py
+
+die() {
+	echo "sign-list: $*" >&2
+	exit 1
+}
+
+PUBLISHED=
+APPCAT=
+while [ $# -gt 0 ]; do
+	case $1 in
+	--published) PUBLISHED=$2; shift ;;
+	--appcat-check) APPCAT=$2; shift ;;
+	-h | --help)
+		awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "$0"
+		exit 0
+		;;
+	-*) die "no option $1" ;;
+	*) break ;;
+	esac
+	shift
+done
+LIST=${1:-}
+OUT=${2:-}
+LEVEL=${3:-1}
+[ -f "$LIST" ] && [ -n "$OUT" ] || die "usage: tools/sign-list [--published LIST] [--appcat-check PROGRAM] LIST OUT [LEVEL]"
+
+case ${GITHUB_EVENT_NAME:-} in
+pull_request | pull_request_target | pull_request_review | pull_request_review_comment | merge_group)
+	die "this is a pull request's job (${GITHUB_EVENT_NAME}): nothing is signed here" ;;
+esac
+case ${GITHUB_REF:-} in
+refs/pull/*) die "this job runs for a pull request (${GITHUB_REF}): nothing is signed here" ;;
+esac
+[ -z "${GITHUB_HEAD_REF:-}" ] || die "this job runs for a pull request (from ${GITHUB_HEAD_REF}): nothing is signed here"
+
+FW=${ZYPEROS_FIRMWARE:-}
+[ -f "$FW/tools/catalog-key.sh" ] || die "no tools/catalog-key.sh: set ZYPEROS_FIRMWARE to a ZyperOS checkout"
+KEYS=${ZYPEROS_CATALOG_KEYS:-$FW/res/apps/keys}
+export ZYPEROS_CATALOG_KEYS="$KEYS"
+
+if [ -n "$PUBLISHED" ]; then
+	new=$(python3 "$LIB" seq "$LIST")
+	old=$(python3 "$LIB" seq "$PUBLISHED")
+	[ "$new" -gt "$old" ] || die "the list's seq is $new, and the published list's is $old: a list that is not newer is not signed"
+fi
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/sign-list.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+KEY=${ZYPEROS_CATALOG_KEY:-}
+if [ -z "$KEY" ]; then
+	[ -n "${CATALOG_SIGNING_KEY:-}" ] ||
+		die "no key: ZYPEROS_CATALOG_KEY names its file, or CATALOG_SIGNING_KEY holds its text"
+	KEY=$TMP/key.pem
+	(umask 077 && printf '%s\n' "$CATALOG_SIGNING_KEY" > "$KEY")
+fi
+[ -f "$KEY" ] || die "no key at $KEY"
+
+sh "$FW/tools/catalog-key.sh" sign "$LIST" "$TMP/signed" "$KEY" > "$TMP/sign.log" 2>&1 || {
+	cat "$TMP/sign.log" >&2
+	die "not signed (the lines above are catalog-key.sh's)"
+}
+rm -f "$TMP/key.pem"
+
+# Its own output, as a handheld takes it
+sh "$FW/tools/catalog-key.sh" verify "$TMP/signed" "$KEYS" > "$TMP/verify.log" 2>&1 || {
+	cat "$TMP/verify.log" >&2
+	die "what was signed does not verify against $KEYS: nothing written"
+}
+# Nothing but the sign line was added
+n=$(wc -c < "$LIST" | tr -d ' ')
+head -c "$n" "$TMP/signed" | cmp -s - "$LIST" || die "the signed list is not the list with a line added: nothing written"
+if [ -n "$APPCAT" ]; then
+	said=$("$APPCAT" "$TMP/signed" "$KEYS" "$LEVEL" 2>&1) || die "the firmware's reader refuses the signed list: $said"
+	echo "$said"
+fi
+cp "$TMP/signed" "$OUT"
+echo "signed: $OUT: seq $(python3 "$LIB" seq "$OUT"), key $(tail -n 1 "$OUT" | cut -d' ' -f2)"

@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: CC0-1.0
+"""make-list: the store's list, apps-<level>.txt, ready to be signed.
+
+    tools/make-list --level N --out DIR --firmware DIR
+                    [--published LIST --published-built FILE | --first]
+                    [--packs DIR] [--root DIR] [--repo OWNER/NAME] [--seq N]
+                    [--published-only]
+
+It writes the list a handheld of API level N reads, in the grammar of the
+firmware's reader (src/appcat.h in the ZyperOS repository), from:
+
+- apps/*/app.txt, the apps the catalog offers;
+- the packs built in this run (--packs, out/ unless said: what
+  tools/build-app left for each), for a new app or a new version;
+- the last published list and the built.txt beside it, for every app whose
+  entry still names the commit it was published from: its record is carried
+  as it was signed, with its `tested` and `board` lines from the entry;
+- stops.txt and left.txt.
+
+What it holds to:
+
+- `seq` is one higher than the published list's (--seq names a higher one,
+  when several levels are published together). With no published list it
+  refuses, unless --first says this is the catalog's first list: a list that
+  started again at 1 by mistake is one every handheld would refuse.
+- The records are sorted by id. Each has its pack's size, its bytes on the
+  card and its SHA-256, its icon and its pictures (the pack's own shots/)
+  with their hashes and sizes, and the Board item's number when the entry
+  has one. A new pack's files are named <id>-<build>.zyper,
+  <id>-<build>.icon.png and <id>-<build>.<n>.png in the release c<seq>.
+- An app whose entry is gone is a `left` line, as are left.txt's ids and the
+  published list's, until an entry for the id is there again. An id in
+  left.txt with an entry is refused: a list cannot say both.
+- A `stop` line for each line of stops.txt. A record a stop covers stays in
+  the list, as the reader wants it: a handheld does not offer it.
+- An entry with neither a pack built here nor an unchanged published record
+  is refused: nothing is listed that was not built.
+
+Then it reads its own list back with the firmware's reader: a copy is signed
+with a key made for this one check, in a folder that is removed after it, and
+given to the firmware's appcat-check, which holds every line to the rules a
+handheld holds it to. The list it writes is not signed: that is
+tools/sign-list, in a job of its own.
+
+--published-only makes the published list again with today's stops.txt and
+left.txt and nothing else new: for a stop, which goes out at once and waits
+for no app's build. An entry the store has not published yet is left out,
+and one with a newer commit keeps its published record.
+
+In DIR: apps-<level>.txt; built.txt (what each offered app was built from,
+"<id> <build> <commit> <sha256> <api>" a line, published beside the lists
+and read back here the next time); files/, the new packs, icons and pictures
+under their names in the release; and assets.txt, a line for each of them:
+"<sha256> <size> <name>".
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+import catalog  # noqa: E402
+from catalog import Refused  # noqa: E402
+
+PICTURE_MAX = 8 << 20
+
+
+def fresh_record(entry, d, base_url):
+    """The record of a pack built in this run, as lines, with what to
+    attach and its line of built.txt."""
+    pack = catalog.read_facts(os.path.join(d, 'pack.txt'))
+    m = catalog.read_manifest(os.path.join(d, 'zyper.manifest'))
+    if m['id'] != entry['id'] or pack.get('id') != entry['id']:
+        raise Refused('%s holds another app\'s pack' % d)
+    stem = '%s-%s' % (m['id'], m['build'])
+    path = os.path.join(d, pack['file'])
+    size = os.path.getsize(path)
+    sha = catalog.sha256_of(path)
+    if sha != pack.get('sha256') or str(size) != pack.get('size'):
+        raise Refused('%s is not the pack build-app left (its size or its hash changed since)' % path)
+    if size > catalog.PACK_MOST:
+        raise Refused('%s is %d bytes, and a pack is 100 MB at most' % (path, size))
+    assets = [(sha, size, stem + '.zyper', path)]
+    lines = ['app %s %s %s' % (m['id'], m['build'], m['version'])]
+    for key in ('name', 'by', 'kind', 'what', 'line', 'api'):
+        lines.append('%s %s' % (key, m[key]))
+    for what, reason in m['asks']:
+        lines.append('asks %s %s' % (what, reason))
+    if 'folder' in m:
+        lines.append('folder %s' % m['folder'])
+    for word in m['needs']:
+        lines.append('needs %s' % word)
+    lines.append('runtime %s' % m['runtime'])
+    lines.append('size %d %s' % (size, pack['on-card']))
+    lines.append('sha256 %s' % sha)
+    lines.append('url %s%s.zyper' % (base_url, stem))
+    icon = os.path.join(d, 'icon.png')
+    pictures = [('icon', icon, stem + '.icon.png')]
+    for n in range(1, 6):
+        shot = os.path.join(d, 'shots', '%d.png' % n)
+        if not os.path.isfile(shot):
+            break
+        pictures.append(('shot', shot, '%s.%d.png' % (stem, n)))
+    for key, file_, name in pictures:
+        if not os.path.isfile(file_) or os.path.islink(file_):
+            raise Refused('%s is not there' % file_)
+        n = os.path.getsize(file_)
+        if not 0 < n <= PICTURE_MAX:
+            raise Refused('%s is %d bytes, and a picture of the list is 8 MiB at most' % (file_, n))
+        s = catalog.sha256_of(file_)
+        lines.append('%s %s %d %s%s' % (key, s, n, base_url, name))
+        assets.append((s, n, name, file_))
+    lines.append('tested %s' % ' '.join(entry['tested']))
+    lines.append('license %s' % m['license'])
+    lines.append('source %s' % m['source'])
+    if 'board' in entry:
+        lines.append('board %s' % entry['board'])
+    lines.append('end-app')
+    return int(m['api']), lines, assets, '%s %s %s %s %s' % (m['id'], m['build'], pack['commit'], sha, m['api']), pack
+
+
+def carried_record(entry, record):
+    """A published record, as it was signed, with what the entry alone says
+    (tested, board) written again from the entry."""
+    lines = ['app %s %d %s' % (record['id'], record['build'], record['version'])]
+    lines += [ln for ln in record['lines'] if not ln.startswith(('tested ', 'board '))]
+    at = next((i for i, ln in enumerate(lines) if ln.startswith('license ')), len(lines))
+    lines.insert(at, 'tested %s' % ' '.join(entry['tested']))
+    if 'board' in entry:
+        lines.append('board %s' % entry['board'])
+    lines.append('end-app')
+    return lines
+
+
+def read_back(text, level, napps, firmware, appcat_check):
+    """The list as the firmware's reader takes it: a copy signed with a key
+    made for this check alone, then appcat-check on it."""
+    key_tool = os.path.join(firmware, 'tools', 'catalog-key.sh')
+    if not os.path.isfile(key_tool):
+        raise Refused('no tools/catalog-key.sh in %s: --firmware is a ZyperOS checkout' % firmware)
+    tmp = tempfile.mkdtemp(prefix='make-list.')
+    try:
+        if not appcat_check:
+            here = os.path.dirname(os.path.abspath(__file__))
+            done = subprocess.run(['sh', os.path.join(here, 'appcat-check-build'), firmware, os.path.join(tmp, 'b')],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if done.returncode:
+                raise Refused('the firmware\'s appcat-check does not build: %s'
+                              % done.stderr.decode('utf-8', 'replace').strip())
+            appcat_check = done.stdout.decode().strip().split('\n')[-1]
+        env = dict(os.environ, ZYPEROS_CATALOG_KEYS=os.path.join(tmp, 'keys'),
+                   ZYPEROS_UPDATE_KEYS=os.path.join(tmp, 'no-update-keys'))
+        plain = os.path.join(tmp, 'list')
+        with open(plain, 'wb') as f:
+            f.write(text)
+        for args in (('new', os.path.join(tmp, 'check-key.pem')),
+                     ('sign', plain, plain + '.signed', os.path.join(tmp, 'check-key.pem'))):
+            done = subprocess.run(('sh', key_tool) + args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if done.returncode:
+                raise Refused('the list could not be signed for its check: %s'
+                              % done.stdout.decode('utf-8', 'replace').strip())
+        done = subprocess.run([appcat_check, plain + '.signed', os.path.join(tmp, 'keys'), str(level)],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        said = done.stdout.decode('utf-8', 'replace').strip()
+        if done.returncode or not said.startswith('OK: %d apps, ' % napps):
+            raise Refused('the firmware\'s reader refuses the list: %s' % said)
+        return said
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(add_help=False)
+    for name in ('--level', '--out', '--firmware', '--published', '--published-built', '--packs', '--root',
+                 '--repo', '--seq', '--appcat-check'):
+        ap.add_argument(name)
+    ap.add_argument('--first', action='store_true')
+    ap.add_argument('--published-only', action='store_true')
+    # tools/selftest alone: a pack that was not built the catalog's way
+    ap.add_argument('--trying', action='store_true')
+    ap.add_argument('-h', '--help', action='store_true')
+    a = ap.parse_args()
+    if a.help or not (a.level and a.out and a.firmware):
+        sys.stdout.write(__doc__)
+        return 0 if a.help else 2
+    if a.trying and os.environ.get('CATALOG_SELFTEST') != '1':
+        raise Refused('--trying is the selftest\'s')
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.abspath(a.root or os.path.join(here, '..'))
+    packs = os.path.abspath(a.packs or os.path.join(root, 'out'))
+    level = catalog.number(a.level, 999)
+    if level is None:
+        raise Refused('--level is an API level, 1 to 999')
+
+    published = catalog.read_list(a.published) if a.published else None
+    was_built = catalog.read_built(a.published_built) if a.published_built else {}
+    if published is None:
+        if not a.first:
+            raise Refused('no published list was given, and --first was not said: every list but the catalog\'s '
+                          'first is made from the last one published, with a seq one higher')
+        seq = 1
+    else:
+        if a.first:
+            raise Refused('--first, and a published list: the first list is the one with nothing before it')
+        if published.api != level:
+            raise Refused('%s is level %d\'s list, and this makes level %d\'s' % (a.published, published.api, level))
+        seq = published.seq + 1
+    if a.seq:
+        want = catalog.number(a.seq, catalog.SEQ_MAX)
+        if want is None or want < seq:
+            raise Refused('--seq %s is not higher than the published list\'s %d' % (a.seq, seq - 1))
+        seq = want
+    if seq > catalog.SEQ_MAX:
+        raise Refused('seq is past its most')
+    base_url = 'https://github.com/%s/releases/download/c%d/' % (a.repo or 'tarikbc/zyperos-apps', seq)
+
+    entries = catalog.entries(root)
+    stops = catalog.read_stops(os.path.join(root, 'stops.txt'))
+    left_file = catalog.read_left(os.path.join(root, 'left.txt'))
+    for app_id in left_file:
+        if app_id in entries:
+            raise Refused('%s is in left.txt and has an entry: a list cannot say both. An app that comes back '
+                          'has its line taken out of left.txt first' % app_id)
+    left = set(left_file)
+    if published:
+        left |= set(i for i in published.left if i not in entries)
+        left |= set(i for i in published.apps if i not in entries)
+
+    records, built_lines, assets = [], [], []
+    fresh = carried = 0
+    for app_id in sorted(entries):
+        entry = entries[app_id]
+        d = os.path.join(packs, app_id)
+        record = published.apps.get(app_id) if published else None
+        was = was_built.get(app_id)
+        if a.published_only:
+            # A stop or a left line goes out now, on the list handhelds
+            # have: an app or a version that waits for its own publish
+            # waits on
+            if not (record and was):
+                continue
+            api = was['api']
+            lines = carried_record(entry, record)
+            built_line = '%s %d %s %s %d' % (app_id, was['build'], was['commit'], was['sha256'], api)
+            carried += 1
+        elif os.path.isfile(os.path.join(d, 'pack.txt')):
+            api, lines, files, built_line, pack = fresh_record(entry, d, base_url)
+            if pack.get('commit') != entry['commit']:
+                raise Refused('%s was built from %s, and the entry names %s' % (d, pack.get('commit'), entry['commit']))
+            trying = pack.get('source') == 'local' or pack.get('strict') == 'no' or '@sha256:' not in pack.get('image', '')
+            if trying and not a.trying:
+                raise Refused('%s was not built the catalog\'s way (another image, a local source, or warnings '
+                              'left as warnings): it is for trying, and is never listed' % d)
+            if record and int(pack['build']) <= record['build'] and not (was and was['sha256'] == pack['sha256']):
+                raise Refused('%s is build %s, and the store has build %d' % (app_id, pack['build'], record['build']))
+            assets += files
+            fresh += 1
+        elif was and was['commit'] == entry['commit'] and (record or was['api'] > level):
+            api = was['api']
+            lines = carried_record(entry, record) if record else []
+            built_line = '%s %d %s %s %d' % (app_id, was['build'], was['commit'], was['sha256'], api)
+            carried += 1 if record else 0
+        else:
+            raise Refused('%s is not built: its entry names a commit the store was not published from, and %s '
+                          'has no pack of it (tools/build-app)' % (app_id, d))
+        built_lines.append(built_line)
+        if api > level:
+            continue            # an app of a later level: not in this level's list
+        for line in lines:
+            if not catalog.text_ok(line):
+                raise Refused('%s: the line "%s" is no line of a list (a control character, two spaces, or too long)'
+                              % (app_id, line[:60]))
+        records.append(lines)
+
+    out = ['zyper-catalog 1', 'seq %d' % seq, 'api %d' % level]
+    for lines in records:
+        out += lines
+    if published:
+        out += published.runtimes          # shared runtimes: carried until the catalog builds one
+    for app_id in sorted(left):
+        out.append('left %s' % app_id)
+    for app_id in sorted(stops):
+        out.append('stop %s %d %s' % (app_id, stops[app_id][0], stops[app_id][1]))
+    out.append('end %d' % len(records))
+    text = ('\n'.join(out) + '\n').encode('utf-8')
+    if len(text) > catalog.FILE_MAX:
+        raise Refused('the list is %d bytes, and a handheld reads 2 MiB at most' % len(text))
+
+    said = read_back(text, level, len(records), a.firmware, a.appcat_check)
+
+    os.makedirs(a.out, exist_ok=True)
+    name = os.path.join(a.out, 'apps-%d.txt' % level)
+    with open(name, 'wb') as f:
+        f.write(text)
+    with open(os.path.join(a.out, 'built.txt'), 'w') as f:
+        f.write('# What each app the store offers was built from: id, build, commit, the pack\'s SHA-256, API level.\n')
+        f.write(''.join(line + '\n' for line in built_lines))
+    files = os.path.join(a.out, 'files')
+    shutil.rmtree(files, ignore_errors=True)
+    os.makedirs(files)
+    with open(os.path.join(a.out, 'assets.txt'), 'w') as f:
+        for sha, size, asset, path in assets:
+            shutil.copyfile(path, os.path.join(files, asset))
+            f.write('%s %d %s\n' % (sha, size, asset))
+    print('list: %s: seq %d, level %d, %d apps (%d built here, %d carried), %d left, %d stopped'
+          % (name, seq, level, len(records), fresh, carried, len(left), len(stops)))
+    print('read back by the firmware\'s reader: %s' % said.replace('signed by key', 'signed for the check by key'))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Refused as why:
+        sys.stderr.write('make-list: %s\n' % why)
+        sys.exit(1)

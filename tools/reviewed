@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: CC0-1.0
+"""reviewed: is the pack built now the pack the pull request showed?
+
+    tools/reviewed --report FILE BUILT_DIR
+    tools/reviewed --repo OWNER/NAME [--root DIR | --commit SHA] BUILT_DIR
+
+What was approved is what the pull request's report said: a commit of the
+source and a pack's SHA-256. Before a pack is listed, the publish job builds
+it again and holds the new build to that report: the same app, the same
+commit, the same bytes, and a report that passed. A pack that differs is not
+published, whoever merged it.
+
+FILE is the pull request's report.json. With --repo, the report is fetched
+first: the commit on main that last changed the entry's `commit` line (git
+log in the catalog at DIR, this one unless said; or SHA), the one pull
+request that became it, the last run of that pull request's checks that
+ended well for its head, and that run's artifact report-<id>. That needs the
+GitHub CLI (gh) and a token that may read pull requests and actions; nothing
+is written.
+
+BUILT_DIR is what tools/build-app left for the app now (out/<id>).
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+import catalog  # noqa: E402
+from catalog import Refused  # noqa: E402
+
+WORKFLOW = 'pr.yml'
+
+
+def gh(*args):
+    done = subprocess.run(('gh',) + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if done.returncode:
+        raise Refused('gh %s: %s' % (' '.join(args[:3]), done.stderr.decode('utf-8', 'replace').strip()))
+    return done.stdout.decode('utf-8', 'replace')
+
+
+def fetch_report(repo, commit, app_id, into):
+    """The report of the pull request that became `commit`."""
+    pulls = json.loads(gh('api', 'repos/%s/commits/%s/pulls' % (repo, commit)))
+    merged = [p for p in pulls if p.get('merged_at') and p.get('merge_commit_sha') == commit]
+    if len(merged) != 1:
+        raise Refused('%s on main is the merge of %d pull requests, not of one: there is no report to hold '
+                      'the pack to' % (commit, len(merged)))
+    head = merged[0]['head']['sha']
+    runs = json.loads(gh('api', 'repos/%s/actions/workflows/%s/runs?head_sha=%s&event=pull_request&status=success'
+                         % (repo, WORKFLOW, head)))['workflow_runs']
+    if not runs:
+        raise Refused('pull request #%s has no run of its checks that ended well for %s' % (merged[0]['number'], head))
+    run = max(runs, key=lambda r: r['run_number'])
+    gh('run', 'download', str(run['id']), '--repo', repo, '--name', 'report-%s' % app_id, '--dir', into)
+    return os.path.join(into, 'report.json'), merged[0]['number']
+
+
+def main():
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument('dir', nargs='?')
+    for name in ('--report', '--repo', '--commit', '--root'):
+        ap.add_argument(name)
+    ap.add_argument('-h', '--help', action='store_true')
+    a = ap.parse_args()
+    if a.help or not a.dir or not (a.report or a.repo):
+        sys.stdout.write(__doc__)
+        return 0 if a.help else 2
+    pack = catalog.read_facts(os.path.join(a.dir, 'pack.txt'))
+    if not pack.get('sha256'):
+        raise Refused('%s has no pack.txt: tools/build-app leaves it' % a.dir)
+    tmp = None
+    if a.report:
+        path, number = a.report, None
+    else:
+        tmp = tempfile.mkdtemp(prefix='reviewed.')
+        commit = a.commit
+        if not commit:
+            root = os.path.abspath(a.root or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+            done = subprocess.run(['git', '-C', root, 'log', '-1', '--format=%H', '-G', '^commit ', '--',
+                                   'apps/%s/app.txt' % pack['id']], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            commit = done.stdout.decode().strip()
+            if done.returncode or not commit:
+                raise Refused('git does not say which commit of the catalog last changed apps/%s/app.txt' % pack['id'])
+        path, number = fetch_report(a.repo, commit, pack['id'], tmp)
+    try:
+        with open(path, 'rb') as f:
+            data = f.read(1 << 20)
+        report = json.loads(data.decode('utf-8'))
+        seen = report['pack']['sha256']
+        source = report['source']['commit']
+        app_id = report['id']
+        passed = report['passed']
+    except (OSError, ValueError, KeyError, TypeError) as why:
+        raise Refused('%s is no report of a pull request: %s' % (path, why))
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    of = 'pull request #%s\'s report' % number if number else 'the report'
+    if app_id != pack['id']:
+        raise Refused('%s is %s\'s, and the pack is %s\'s' % (of, app_id, pack['id']))
+    if passed is not True:
+        raise Refused('%s did not pass: nothing of it is published' % of)
+    if source != pack.get('commit'):
+        raise Refused('%s is of the commit %s, and this pack is built from %s' % (of, source, pack.get('commit')))
+    if seen != pack['sha256']:
+        raise Refused('this build\'s pack is %s, and %s showed %s: what was reviewed is not what was built. '
+                      'Not published' % (pack['sha256'], of, seen))
+    print('reviewed: %s build %s is the pack %s showed (sha256 %s)' % (pack['id'], pack.get('build'), of, seen))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Refused as why:
+        sys.stderr.write('reviewed: %s\n' % why)
+        sys.exit(1)

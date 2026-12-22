@@ -1,0 +1,77 @@
+#!/bin/sh
+# SPDX-License-Identifier: CC0-1.0
+# published: the list handhelds have now, fetched and checked.
+#
+#     tools/published [--repo OWNER/NAME] [--level N] OUT_DIR
+#
+# It downloads apps-<level>.txt and built.txt from the catalog's latest
+# release (https://github.com/OWNER/NAME/releases/latest/download/, where a
+# handheld's store looks) into OUT_DIR, and checks the list's signature
+# against the public keys every image carries, with the firmware's
+# tools/catalog-key.sh verify ($ZYPEROS_FIRMWARE is a ZyperOS checkout; its
+# res/apps/keys, or $ZYPEROS_CATALOG_KEYS).
+#
+# A catalog that never published has no release, and the server says 404:
+# then OUT_DIR gets an empty apps-<level>.txt and an empty built.txt, which
+# the other tools read as "nothing published yet", and this says so. Any
+# other failure is a failure: a list that could not be fetched is not an
+# empty catalog.
+set -eu
+
+die() {
+	echo "published: $*" >&2
+	exit 1
+}
+
+REPO=tarikbc/zyperos-apps
+LEVEL=1
+OUT=
+while [ $# -gt 0 ]; do
+	case $1 in
+	--repo) REPO=$2; shift ;;
+	--level) LEVEL=$2; shift ;;
+	-h | --help)
+		awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "$0"
+		exit 0
+		;;
+	-*) die "no option $1" ;;
+	*) OUT=$1 ;;
+	esac
+	shift
+done
+[ -n "$OUT" ] || die "usage: tools/published [--repo OWNER/NAME] [--level N] OUT_DIR"
+case $REPO in *[!A-Za-z0-9._/-]* | */*/* | /* | */) die "\"$REPO\" is no OWNER/NAME" ;; esac
+case $LEVEL in '' | *[!0-9]*) die "--level is a number" ;; esac
+FW=${ZYPEROS_FIRMWARE:-}
+[ -f "$FW/tools/catalog-key.sh" ] || die "no tools/catalog-key.sh: set ZYPEROS_FIRMWARE to a ZyperOS checkout"
+command -v curl > /dev/null 2>&1 || die "curl is not here"
+mkdir -p "$OUT"
+AT=https://github.com/$REPO/releases/latest/download
+
+# One file: 0 when it came, 4 when the server says there is none
+get() {
+	code=$(curl --silent --show-error --location --proto '=https' --tlsv1.2 --max-time 120 --max-filesize 4194304 \
+		--output "$OUT/$1.part" --write-out '%{http_code}' "$AT/$1") || die "$AT/$1 could not be fetched"
+	case $code in
+	200) mv "$OUT/$1.part" "$OUT/$1" ;;
+	404)
+		rm -f "$OUT/$1.part"
+		return 4
+		;;
+	*)
+		rm -f "$OUT/$1.part"
+		die "$AT/$1: the server answered $code"
+		;;
+	esac
+}
+
+if get "apps-$LEVEL.txt"; then
+	sh "$FW/tools/catalog-key.sh" verify "$OUT/apps-$LEVEL.txt" "${ZYPEROS_CATALOG_KEYS:-$FW/res/apps/keys}" ||
+		die "the published list does not verify: nothing is built on it"
+	get built.txt || die "the latest release has a list and no built.txt"
+	echo "published: level $LEVEL's list, seq $(sed -n 's/^seq //p' "$OUT/apps-$LEVEL.txt" | sed -n 1p)"
+else
+	: > "$OUT/apps-$LEVEL.txt"
+	[ -f "$OUT/built.txt" ] || : > "$OUT/built.txt"
+	echo "published: nothing yet for level $LEVEL (no apps-$LEVEL.txt in the latest release)"
+fi

@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: CC0-1.0
+"""changed-apps: the apps to build before the next list.
+
+    tools/changed-apps [--root DIR] [--built FILE]
+
+FILE is the built.txt the last publish left beside the lists. It prints the
+id of every entry whose commit is not the one the store was published from,
+one a line: a new app, a new version, or everything when nothing was
+published yet. An app that was published from its entry's commit is not
+built again; tools/make-list carries its record as it was signed.
+"""
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+import catalog  # noqa: E402
+
+ap = argparse.ArgumentParser(add_help=False)
+ap.add_argument('--root')
+ap.add_argument('--built')
+ap.add_argument('-h', '--help', action='store_true')
+a = ap.parse_args()
+if a.help:
+    sys.stdout.write(__doc__)
+    sys.exit(0)
+try:
+    root = os.path.abspath(a.root or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+    built = catalog.read_built(a.built) if a.built else {}
+    for app_id, entry in sorted(catalog.entries(root).items()):
+        if app_id not in built or built[app_id]['commit'] != entry['commit']:
+            print(app_id)
+except catalog.Refused as why:
+    sys.stderr.write('changed-apps: %s\n' % why)
+    sys.exit(1)

@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: CC0-1.0
+"""release-files: what goes into a release, held to the signed list.
+
+    tools/release-files --keys DIR --firmware DIR [--assets FILE] DEST SIGNED_LIST...
+
+The job that makes the release has a token that may write and no key, so it
+trusts nothing it was handed: every list must verify against the public keys
+every image carries (the firmware's tools/catalog-key.sh verify), and every
+file of assets.txt (tools/make-list wrote it, with the files in files/
+beside it) must be named by a signed list with the same SHA-256 and the same
+size, and be those bytes now. One that is
+not is refused, and nothing is laid out.
+
+DEST then holds the release's files under the names the list's addresses end
+in: the packs, the icons and the pictures, each list as apps-<level>.txt, and
+built.txt from beside assets.txt. It prints the release's tag, c<seq>, from
+the lists' seq, which all lists of one release share.
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+import catalog  # noqa: E402
+from catalog import Refused  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument('dest', nargs='?')
+    ap.add_argument('lists', nargs='*')
+    for name in ('--keys', '--firmware', '--assets'):
+        ap.add_argument(name)
+    ap.add_argument('-h', '--help', action='store_true')
+    a = ap.parse_args()
+    if a.help or not (a.dest and a.lists and a.keys and a.firmware):
+        sys.stdout.write(__doc__)
+        return 0 if a.help else 2
+    tool = os.path.join(a.firmware, 'tools', 'catalog-key.sh')
+    named = {}          # the last word of an address -> (sha256, size)
+    seqs = set()
+    levels = {}
+    for path in a.lists:
+        done = subprocess.run(['sh', tool, 'verify', path, a.keys], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if done.returncode:
+            raise Refused('%s does not verify: %s' % (path, done.stdout.decode('utf-8', 'replace').strip()))
+        got = catalog.read_list(path)
+        if got is None or not got.signed:
+            raise Refused('%s is not a signed list' % path)
+        seqs.add(got.seq)
+        if got.api in levels:
+            raise Refused('two lists for level %d' % got.api)
+        levels[got.api] = path
+        want = '/releases/download/c%d/' % got.seq
+        for rec in got.apps.values():
+            size = rec.get('size', '').split(' ')[0]
+            files = [(rec.get('sha256', ''), size, rec.get('url', ''))]
+            for line in rec['lines']:
+                words = line.split(' ')
+                if words[0] in ('icon', 'shot') and len(words) == 4:
+                    files.append((words[1], words[2], words[3]))
+            for sha, size, url in files:
+                if want in url:
+                    named[url.rsplit('/', 1)[1]] = (sha, size)
+    if len(seqs) != 1:
+        raise Refused('the lists of one release share one seq, and these have %s' % sorted(seqs))
+    seq = seqs.pop()
+
+    os.makedirs(a.dest, exist_ok=True)
+    count = 0
+    if a.assets:
+        for line in catalog.lines_of(a.assets):
+            if not line:
+                continue
+            sha, size, name = line.split(' ')
+            path = os.path.join(os.path.dirname(os.path.abspath(a.assets)), 'files', name)
+            if os.path.basename(name) != name or name not in named:
+                raise Refused('%s is named by no signed list of this release' % name)
+            if named[name] != (sha, size) or not os.path.isfile(path) or os.path.islink(path) \
+                    or str(os.path.getsize(path)) != size or catalog.sha256_of(path) != sha:
+                raise Refused('%s is not the file the signed list names (its size or its SHA-256 differs)' % name)
+            shutil.copyfile(path, os.path.join(a.dest, name))
+            del named[name]
+            count += 1
+        built = os.path.join(os.path.dirname(os.path.abspath(a.assets)), 'built.txt')
+        if os.path.isfile(built):
+            shutil.copyfile(built, os.path.join(a.dest, 'built.txt'))
+    if named:
+        raise Refused('the signed list names files of this release that are not here: %s' % ', '.join(sorted(named)))
+    for level, path in levels.items():
+        shutil.copyfile(path, os.path.join(a.dest, 'apps-%d.txt' % level))
+    sys.stderr.write('release-files: %d files and %d lists in %s, each as the signed list names it\n'
+                     % (count, len(levels), a.dest))
+    print('c%d' % seq)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Refused as why:
+        sys.stderr.write('release-files: %s\n' % why)
+        sys.exit(1)
