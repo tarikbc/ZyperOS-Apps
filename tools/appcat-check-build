@@ -20,7 +20,7 @@
 set -eu
 
 die() {
-	echo "appcat-check-build: $*" >&2
+	printf 'appcat-check-build: %s\n' "$*" >&2
 	exit 1
 }
 
@@ -45,4 +45,4 @@ make -s -C "$OUT" build-native/appcat-check > "$OUT/build.log" 2>&1 || {
 	die "the firmware's rule did not build appcat-check"
 }
 head -c 2 "$OUT/build-native/appcat-check" | grep -q '#!' && die "the rule built its stand-in for a computer with no libcrypto"
-echo "$OUT/build-native/appcat-check"
+printf '%s\n' "$OUT/build-native/appcat-check"

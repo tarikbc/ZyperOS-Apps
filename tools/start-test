@@ -51,7 +51,7 @@ ZY=/usr/lib/zyperos
 CARD=/mnt/SDCARD
 
 die() {
-	echo "start-test: $*" >&2
+	printf 'start-test: %s\n' "$*" >&2
 	exit 1
 }
 
@@ -76,18 +76,21 @@ done
 [ -n "$BUILT" ] && [ -f "$BUILT/pack.txt" ] || die "which app? tools/start-test out/<id> (tools/build-app leaves it)"
 BUILT=$(cd "$BUILT" && pwd)
 ID=$(python3 "$LIB" fact "$BUILT/pack.txt" id)
+case $ID in '' | *[!a-z0-9-]*) die "pack.txt names no app's id" ;; esac
 PACK=$BUILT/$(python3 "$LIB" fact "$BUILT/pack.txt" file)
-[ -f "$PACK" ] || die "no pack at $PACK"
-LIMIT=$(sed -n 's/^memory //p' "$BUILT/zyper.manifest" | sed -n 1p)
-LIMIT=${LIMIT:-$MEMORY}
+python3 "$LIB" plain "$BUILT" "${PACK##*/}" zyper.manifest && [ -f "$PACK" ] || die "no pack at $PACK"
+LIMIT=$(python3 "$LIB" manifest "$BUILT/zyper.manifest" memory)
+case $LIMIT in '') LIMIT=$MEMORY ;; *[!0-9]*) die "the manifest's memory line is no number" ;; esac
+# What it asks for, as words of a-z: they go into a command on the VM
 ALLOWED=$({
-	sed -n 's/^asks \([a-z]*\).*/\1/p' "$BUILT/zyper.manifest"
+	sed -n 's/^asks \([a-z]*\) .*/\1/p' "$BUILT/zyper.manifest"
 	sed -n 's/^folder .*/folder/p' "$BUILT/zyper.manifest"
 } | tr '\n' ' ')
 
 if [ -n "$SKIP" ]; then
+	SKIP=$(python3 "$LIB" clean "$SKIP")
 	printf 'result skipped\nwhy %s\n' "$SKIP" > "$BUILT/start.txt"
-	echo "start: skipped: $SKIP"
+	printf 'start: skipped: %s\n' "$SKIP"
 	exit 0
 fi
 
@@ -100,9 +103,14 @@ vm() {
 	sh "$RUN" "$cmd" -n "$VM" "$@"
 }
 
+# start.txt is written here and by nothing else, a line at a time. What the
+# VM answers is the app's to have shaped (it runs there, and the test is
+# whether the box holds it): a number is held to digits before it is counted
+# with, and words go through `clean` (no control character, no backslash,
+# one line) before they are written anywhere.
 OUT=$BUILT/start.txt
 : > "$OUT"
-say() { echo "$1 $2" >> "$OUT"; }
+say() { printf '%s %s\n' "$1" "$2" >> "$OUT"; }
 ended=
 finish() {
 	# result, why
@@ -110,7 +118,7 @@ finish() {
 	ended=1
 	say result "$1"
 	say why "$2"
-	echo "start: $1: $2"
+	printf 'start: %s: %s\n' "$1" "$2"
 }
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/start-test.XXXXXX")
 cleanup() {
@@ -120,6 +128,14 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# A number the VM gave, or nothing
+digits() { case $1 in '' | *[!0-9]*) : ;; *) printf '%s\n' "$1" ;; esac; }
+# The last line of what a command on the VM said, cleaned
+said() {
+	vm ssh "$1" 2> /dev/null | head -c 65536 > "$WORK/said" || true
+	python3 "$LIB" last-line "$WORK/said"
+}
+stop_app() { vm ssh 'kill -KILL $(cat /tmp/app.pid)' 2> /dev/null || true; }
 
 set -- --fresh --no-test-rom
 [ -z "$IMAGE" ] || set -- "$@" --image "$IMAGE"
@@ -130,7 +146,7 @@ vm start "$@" > "$WORK/start.log" 2>&1 || {
 
 # An image from before apps: nothing to start one with
 if ! vm ssh "[ -x $ZY/zyapp ] && [ -x $ZY/zyrun ]" 2> /dev/null; then
-	version=$(vm ssh "cat /etc/zyperos-version 2> /dev/null || sed -n 's/^VERSION_ID=//p' /etc/os-release" 2> /dev/null | sed -n 1p)
+	version=$(said "cat /etc/zyperos-version 2> /dev/null || sed -n 's/^VERSION_ID=//p' /etc/os-release")
 	finish skipped "this QEMU image${version:+ (ZyperOS $version)} has no $ZY/zyapp, so no app starts in it; the start is tried from the first release whose image has it"
 	exit 0
 fi
@@ -139,7 +155,7 @@ fi
 vm ssh "mkdir -p $CARD/Apps/$ID && cat > $CARD/Apps/$ID/app.zyper" < "$PACK" ||
 	die "the pack did not reach the VM's card"
 if ! vm ssh "$ZY/zyapp extract $CARD/Apps/$ID/app.zyper $CARD/Apps/$ID" > "$WORK/extract.log" 2>&1; then
-	why=$(sed -n '$p' "$WORK/extract.log")
+	why=$(python3 "$LIB" last-line "$WORK/extract.log")
 	case $why in
 	*loop* | *squashfs* | *"No such device"* | *"not supported"*)
 		finish skipped "this QEMU image's kernel does not mount a pack ($why); the start is tried from the first release whose image does"
@@ -160,10 +176,15 @@ vm dump "$WORK/before.png" > /dev/null
 # GLES2, zyapp becoming zyrun becoming the app, so the pid is the app's
 vm ssh "SDL_RENDER_DRIVER=opengles2 setsid $ZY/zyapp start $CARD/Apps $ID $CARD > /tmp/app.out 2>&1 & echo \$! > /tmp/app.pid"
 alive() { vm ssh 'kill -0 $(cat /tmp/app.pid)' 2> /dev/null; }
-state() { vm ssh 'sed -n "s/^State:[[:space:]]*\([A-Za-z]\).*/\1/p" /proc/$(cat /tmp/app.pid)/status' 2> /dev/null; }
-output() { vm ssh 'tail -n 3 /tmp/app.out' 2> /dev/null | tr '\n' ' '; }
+state() {
+	st=$(vm ssh 'sed -n "s/^State:[[:space:]]*\([A-Za-z]\).*/\1/p" /proc/$(cat /tmp/app.pid)/status' 2> /dev/null | head -c 1)
+	case $st in [A-Za-z]) printf '%s\n' "$st" ;; esac
+}
+# The app's own last words: cleaned, and never more than a line
+output() { said 'tail -c 4096 /tmp/app.out'; }
 
-# 1. A first picture
+# 1. A first picture: QEMU's own dump of the screen, written on this
+# computer by QEMU and only compared, never read
 t=0
 seen=
 while [ "$t" -lt $((FIRST_PICTURE * 2)) ]; do
@@ -182,18 +203,20 @@ if [ -z "$seen" ]; then
 	else
 		finish failed "it ended before it drew: $(output)"
 	fi
-	vm ssh 'kill -KILL $(cat /tmp/app.pid)' 2> /dev/null || true
+	stop_app
 	exit 1
 fi
 say picture "$((seen / 2)).$((seen % 2 * 5)) s"
 
 # 2. Pause: the signal's handler, then the 100 ms the system gives it, then
 # the stop the system sends
-caught=$(vm ssh 'sed -n "s/^SigCgt:[[:space:]]*//p" /proc/$(cat /tmp/app.pid)/status')
-# SIGUSR1 is signal 10: bit 9 of the mask
-if [ $(($(printf '%d' "0x${caught:-0}") >> 9 & 1)) -ne 1 ]; then
+caught=$(vm ssh 'sed -n "s/^SigCgt:[[:space:]]*//p" /proc/$(cat /tmp/app.pid)/status' | head -c 16)
+case $caught in '' | *[!0-9a-fA-F]*) caught=0 ;; esac
+# SIGUSR1 is signal 10: bit 9 of the mask, in its last three hex digits
+case $caught in ???*) low=${caught#"${caught%???}"} ;; *) low=$caught ;; esac
+if [ $(($(printf '%d' "0x$low") >> 9 & 1)) -ne 1 ]; then
 	finish failed "it has no handler for the pause signal (SIGUSR1): the SDK's zy_open sets one"
-	vm ssh 'kill -KILL $(cat /tmp/app.pid)' 2> /dev/null || true
+	stop_app
 	exit 1
 fi
 vm ssh 'p=$(cat /tmp/app.pid); kill -USR1 $p; sleep 0.1; kill -0 $p || exit 1; kill -STOP -$p 2> /dev/null || kill -STOP $p' || {
@@ -202,6 +225,7 @@ vm ssh 'p=$(cat /tmp/app.pid); kill -USR1 $p; sleep 0.1; kill -0 $p || exit 1; k
 }
 [ "$(state)" = T ] || {
 	finish failed "it was not stopped after the pause"
+	stop_app
 	exit 1
 }
 say pause answered
@@ -215,18 +239,25 @@ case $(state) in
 R | S | D) say resume answered ;;
 *)
 	finish failed "it did not run again after resume"
+	stop_app
 	exit 1
 	;;
 esac
 
 # 4. Memory: the most its processes held, before it is told to leave. A
 # process in a box is one whose root has the pack's manifest at /app.
-kb=$(vm ssh 'n=0; for p in /proc/[0-9]*; do [ -e $p/root/app/zyper.manifest ] || continue; k=$(sed -n "s/^VmHWM:[[:space:]]*\([0-9]*\).*/\1/p" $p/status); n=$((n + ${k:-0})); done; echo $n')
+kb=$(digits "$(vm ssh 'n=0; for p in /proc/[0-9]*; do [ -e $p/root/app/zyper.manifest ] || continue; k=$(sed -n "s/^VmHWM:[[:space:]]*\([0-9]*\).*/\1/p" $p/status); n=$((n + ${k:-0})); done; echo $n' | head -c 12)")
+if [ -z "$kb" ]; then
+	finish failed "the VM did not say how much memory it held"
+	stop_app
+	exit 1
+fi
 say memory "$((kb / 1024)) MB of $LIMIT"
 
 # 5. Quit
-left=$(vm ssh 'p=$(cat /tmp/app.pid); kill -TERM $p; n=0; while kill -0 $p 2> /dev/null && [ $n -lt '"$((QUIT * 10))"' ]; do sleep 0.1; n=$((n + 1)); done; kill -0 $p 2> /dev/null && { kill -KILL $p; echo late; } || echo $n')
-if [ "$left" = late ]; then
+left=$(vm ssh 'p=$(cat /tmp/app.pid); kill -TERM $p; n=0; while kill -0 $p 2> /dev/null && [ $n -lt '"$((QUIT * 10))"' ]; do sleep 0.1; n=$((n + 1)); done; kill -0 $p 2> /dev/null && { kill -KILL $p; echo late; } || echo $n' | head -c 8)
+left=$(digits "$left")
+if [ -z "$left" ]; then
 	finish failed "it had not left $QUIT s after it was told to quit"
 	exit 1
 fi

@@ -135,11 +135,15 @@ def main():
     may_start = 'process-start' in entry['allow']
     found = []           # (level, rule, where, what)
 
+    # A file's name is its maker's to choose, and what is quoted of a line
+    # is the maker's text: both are cleaned (one line, no control character,
+    # no backslash), and a name's ": " is taken out, since it is what parts
+    # a finding's fields
     def refuse(rule, where, what):
-        found.append(('refused', rule, where, what))
+        found.append(('refused', rule, catalog.clean(where, 120).replace(': ', ':'), catalog.clean(what, 300)))
 
     def note(rule, where, what):
-        found.append(('note', rule, where, what))
+        found.append(('note', rule, catalog.clean(where, 120).replace(': ', ':'), catalog.clean(what, 300)))
 
     # The source
     net_call = re.compile(r'(?<![A-Za-z0-9_.>])(%s|curl_[a-z_]+)\s*\(' % '|'.join(NET_CALLS))
@@ -149,7 +153,7 @@ def main():
     count = 0
     for rel, path in source_files(src):
         count += 1
-        with open(path, 'rb') as f:
+        with catalog.open_plain(path) as f:
             text = f.read(8 << 20).decode('utf-8', 'replace')
         raw = text.split('\n')
         for n, line in enumerate(code_of(text).split('\n'), 1):
@@ -211,7 +215,7 @@ def main():
     if not os.path.isfile(text_path) or os.path.islink(text_path) or not os.path.getsize(text_path):
         refuse('license', 'LICENSE', 'there is none: the text of the app\'s license')
     else:
-        with open(text_path, 'rb') as f:
+        with catalog.open_plain(text_path) as f:
             words = ' '.join(f.read(1 << 20).decode('utf-8', 'replace').split())
         want = LICENSE_WORDS.get(license_)
         if want is None:
@@ -241,5 +245,5 @@ if __name__ == '__main__':
     try:
         sys.exit(main())
     except Refused as why:
-        sys.stderr.write('lint-app: %s\n' % why)
+        sys.stderr.write('lint-app: %s\n' % catalog.clean(str(why), 600))
         sys.exit(1)

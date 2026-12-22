@@ -12,6 +12,7 @@ firmware's own reader, which every list is read back with (tools/make-list).
 import hashlib
 import os
 import re
+import stat
 import struct
 import sys
 import zlib
@@ -77,9 +78,89 @@ def https_ok(url, most=URL_MAX):
     return bool(url[8:].split('/')[0])
 
 
+def open_plain(path):
+    """A file opened for reading as a stranger's: a plain file and nothing
+    else. A link is not followed, wherever it points, and a fifo or a device
+    is never waited on. Much of what the tools read was left by a build or a
+    run of somebody's code (a picture, a log, a manifest), and a link put
+    there would read a file of this computer into a report."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, 'O_CLOEXEC', 0))
+    except FileNotFoundError:
+        raise
+    except OSError:
+        raise Refused('%s is a link, or cannot be opened: only a plain file is read' % path)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise Refused('%s is no plain file' % path)
+    return os.fdopen(fd, 'rb')
+
+
+def is_plain(path):
+    """Whether path is a plain file itself: no link, no folder, no device."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def not_plain(top, names):
+    """The first entry under top/<name>, for each name that is there, that is
+    neither a plain file nor a folder; None when there is none. Nothing is
+    opened and no link is followed to find out."""
+    for name in names:
+        start = os.path.join(top, name)
+        if not os.path.lexists(start):
+            continue
+        todo = [start]
+        while todo:
+            path = todo.pop()
+            mode = os.lstat(path).st_mode
+            if stat.S_ISDIR(mode):
+                todo += [os.path.join(path, n) for n in sorted(os.listdir(path))]
+            elif not stat.S_ISREG(mode):
+                return path
+    return None
+
+
+def clean(text, most=200):
+    """Words somebody else wrote (an app's output, a file's name), made safe
+    to put on one line of a file or a report: no control character and none
+    that turns text around, no backslash, one space between words, `most`
+    characters at most."""
+    out = []
+    for ch in text:
+        c = ord(ch)
+        if c < 0x20 or 0x7f <= c <= 0x9f or c in (0xfeff, 0x2028, 0x2029) or 0x202a <= c <= 0x202e \
+                or 0x2066 <= c <= 0x2069 or ch == '\\':
+            ch = ' '
+        out.append(ch)
+    text = ' '.join(''.join(out).split())
+    return text if len(text) <= most else text[:most - 3] + '...'
+
+
+def last_line(path, most=65536):
+    """The last line with anything on it of a log, cleaned; '' for a file
+    that is not there or is no plain file. Only its last `most` bytes are
+    read."""
+    try:
+        with open_plain(path) as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - most))
+            data = f.read(most)
+    except (OSError, Refused):
+        return ''
+    for line in reversed(data.decode('utf-8', 'replace').split('\n')):
+        line = clean(line)
+        if line:
+            return line
+    return ''
+
+
 def sha256_of(path):
     h = hashlib.sha256()
-    with open(path, 'rb') as f:
+    with open_plain(path) as f:
         for block in iter(lambda: f.read(1 << 20), b''):
             h.update(block)
     return h.hexdigest()
@@ -88,7 +169,7 @@ def sha256_of(path):
 def lines_of(path, most=FILE_MAX):
     """A text file's lines. A file that is not there has none."""
     try:
-        with open(path, 'rb') as f:
+        with open_plain(path) as f:
             data = f.read(most + 1)
     except FileNotFoundError:
         return []
@@ -390,7 +471,41 @@ def read_facts(path):
     return facts
 
 
+# ---- a pull request, by the files it changes -------------------------------------
+
+def kind_of(changes):
+    """What a pull request is, from (status, path) pairs of what it changes:
+    one app's entry ('app'), one app leaving ('leave'), or the catalog's own
+    files ('catalog'); never two of them. The kind, and the app's id or
+    None. A status is git's letter: A, M, D."""
+    if not changes:
+        raise Refused('this pull request changes nothing')
+    in_apps = [(st, p) for st, p in changes if p.startswith('apps/')]
+    if not in_apps:
+        return 'catalog', None
+    if len(in_apps) != len(changes):
+        other = sorted(clean(p, 80) for st, p in changes if not p.startswith('apps/'))
+        raise Refused('this pull request changes an app and the catalog\'s own files (%s): one or the other'
+                      % ', '.join(other[:5]))
+    ids = sorted(set(p.split('/')[1] for st, p in in_apps))
+    if not all(id_ok(i) for i in ids):
+        raise Refused('this pull request changes a folder of apps/ whose name is no id')
+    if len(ids) != 1:
+        raise Refused('this pull request changes %d apps (%s): one app a pull request' % (len(ids), ', '.join(ids)))
+    for st, path in in_apps:
+        if path != 'apps/%s/app.txt' % ids[0]:
+            raise Refused('%s: an app\'s folder holds app.txt and nothing else; the rest is read from its source'
+                          % clean(path, 80))
+    return ('leave' if in_apps[0][0] == 'D' else 'app'), ids[0]
+
+
 # ---- pictures -------------------------------------------------------------------
+
+# The three shapes of screen an app is shown at, and the handheld that stands
+# for each (its facts are in the SDK): tools/shots takes them, tools/report
+# counts them
+SHAPES = (('4x3', 'pixel2'), ('16x9', 'smartpro'), ('1x1', 'r36splus'))
+
 
 def png_write(path, width, height, rows):
     """An 8-bit RGB PNG from rows of width*3 bytes, top row first."""
@@ -404,7 +519,7 @@ def png_write(path, width, height, rows):
 
 def png_size(path):
     """A PNG's width and height from its header; None for no PNG."""
-    with open(path, 'rb') as f:
+    with open_plain(path) as f:
         head = f.read(24)
     if len(head) < 24 or head[:8] != b'\x89PNG\r\n\x1a\n' or head[12:16] != b'IHDR':
         return None
@@ -414,7 +529,7 @@ def png_size(path):
 def bmp_rows(path, most=64 << 20):
     """A BMP as SDL writes it (24 or 32 bits a pixel, not compressed, or 32
     with its masks): width, height and rows of RGB bytes, top row first."""
-    with open(path, 'rb') as f:
+    with open_plain(path) as f:
         data = f.read(most + 1)
     if len(data) > most or len(data) < 54 or data[:2] != b'BM':
         raise Refused('%s is no BMP picture' % path)
@@ -469,7 +584,7 @@ def elf_imports(path):
     """What a 64-bit little-endian ELF asks its loader for: the names it
     leaves undefined, and the libraries it names. None for a file that is no
     such ELF. Read from its section table, as nm -D reads it."""
-    with open(path, 'rb') as f:
+    with open_plain(path) as f:
         data = f.read(256 << 20)
     if len(data) < 64 or data[:4] != b'\x7fELF' or data[4] != 2 or data[5] != 1:
         return None
@@ -513,6 +628,8 @@ def main(argv):
             value = read_entry(argv[2]).get(argv[3], '')
             print(' '.join(value) if isinstance(value, list) else value)
         elif len(argv) == 4 and argv[1] == 'manifest':
+            if not is_plain(argv[2]):
+                raise Refused('%s is no plain file' % argv[2])
             value = read_manifest(argv[2]).get(argv[3], '')
             print(value if isinstance(value, str) else ' '.join(v if isinstance(v, str) else v[0] for v in value))
         elif len(argv) == 4 and argv[1] == 'fact':
@@ -524,9 +641,21 @@ def main(argv):
             width, height, rows = bmp_rows(argv[2])
             png_write(argv[3], width, height, rows)
             print('%d %d %s' % (width, height, 'flat' if colors_in(rows) < 2 else 'drawn'))
+        elif len(argv) == 2 and argv[1] == 'shapes':
+            print(' '.join('%s:%s' % pair for pair in SHAPES))
+        elif len(argv) == 3 and argv[1] == 'last-line':
+            print(last_line(argv[2]))
+        elif len(argv) == 3 and argv[1] == 'clean':
+            print(clean(argv[2]))
+        elif len(argv) >= 4 and argv[1] == 'plain':
+            bad = not_plain(argv[2], argv[3:])
+            if bad:
+                raise Refused('%s is a link, a device or a pipe: only files and folders are read'
+                              % clean(os.path.relpath(bad, argv[2]), 120))
         else:
             sys.stderr.write('catalog.py: field ENTRY KEY | manifest FILE KEY | fact FILE KEY | seq LIST | '
-                             'bmp-png IN.bmp OUT.png\n')
+                             'bmp-png IN.bmp OUT.png | shapes | last-line FILE | clean TEXT | '
+                             'plain TOP NAME...\n')
             return 2
     except Refused as why:
         sys.stderr.write('%s\n' % why)

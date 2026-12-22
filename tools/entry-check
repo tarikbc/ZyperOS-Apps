@@ -57,30 +57,6 @@ def changed(root, base):
     return [(words[i][:1], words[i + 1]) for i in range(0, len(words) - 1, 2)]
 
 
-def kind_of(changes):
-    """A pull request is one app's entry, one app leaving, or the catalog's
-    own files; never two of them."""
-    if not changes:
-        raise Refused('this pull request changes nothing')
-    in_apps = [(st, p) for st, p in changes if p.startswith('apps/')]
-    if not in_apps:
-        return 'catalog', None
-    if len(in_apps) != len(changes):
-        other = sorted(p for st, p in changes if not p.startswith('apps/'))
-        raise Refused('this pull request changes an app and the catalog\'s own files (%s): one or the other'
-                      % ', '.join(other[:5]))
-    ids = sorted(set(p.split('/')[1] for st, p in in_apps))
-    if not all(catalog.id_ok(i) for i in ids):
-        raise Refused('this pull request changes a folder of apps/ whose name is no id')
-    if len(ids) != 1:
-        raise Refused('this pull request changes %d apps (%s): one app a pull request' % (len(ids), ', '.join(ids)))
-    for st, path in in_apps:
-        if path != 'apps/%s/app.txt' % ids[0]:
-            raise Refused('%s: an app\'s folder holds app.txt and nothing else; the rest is read from its source'
-                          % path)
-    return ('leave' if in_apps[0][0] == 'D' else 'app'), ids[0]
-
-
 def main():
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument('entry', nargs='?')
@@ -96,7 +72,7 @@ def main():
 
     kind, app_id = 'app', None
     if a.base:
-        kind, app_id = kind_of(changed(root, a.base))
+        kind, app_id = catalog.kind_of(changed(root, a.base))
         print('kind %s' % kind)
         facts['kind'] = kind
         if kind == 'catalog':
@@ -233,5 +209,5 @@ if __name__ == '__main__':
     try:
         sys.exit(main())
     except Refused as why:
-        sys.stderr.write('entry-check: %s\n' % why)
+        sys.stderr.write('entry-check: %s\n' % catalog.clean(str(why), 600))
         sys.exit(1)

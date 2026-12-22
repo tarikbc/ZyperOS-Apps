@@ -53,6 +53,7 @@ it reads `passed`.
 import argparse
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
@@ -80,8 +81,65 @@ def kb(n):
 
 
 def cell(text):
-    """A maker's words inside a table: no line of its own, no cell's end."""
-    return str(text).replace('|', '\\|').replace('\n', ' ').replace('<', '&lt;')
+    """Somebody else's words inside the report: one line, and plain text to
+    whatever draws Markdown. No link, no picture, no mention, no cell's end
+    and no tag can be made of them."""
+    out = []
+    for ch in catalog.clean(str(text), 400):
+        if ch in '`*_[]()#~|!>':
+            out.append('\\' + ch)
+        elif ch == '<':
+            out.append('&lt;')
+        elif ch == '&':
+            out.append('&amp;')
+        elif ch == '@':
+            out.append('&#64;')
+        else:
+            out.append(ch)
+    return ''.join(out)
+
+
+PICTURE = re.compile(r'(\d{1,5}) (\d{1,5}) ([0-9a-f]{64}) (flat|drawn)\Z')
+
+
+def pictures_of(d):
+    """shapes.txt, held to what tools/shots writes: exactly one line for each
+    of the three shapes, in its handheld's name, and for a picture a plain
+    file in shapes/ that is a PNG of the size the line says and has the
+    SHA-256 the line says. The pictures, and what is wrong with the file
+    ('' when nothing is). A picture counts only when all of that holds."""
+    lines = [ln for ln in catalog.lines_of(os.path.join(d, 'shapes.txt'), 4096) if ln]
+    pictures, wrong = [], ''
+    if len(lines) != len(catalog.SHAPES):
+        wrong = 'shapes.txt has %d lines, and there are %d shapes' % (len(lines), len(catalog.SHAPES))
+    for (shape, handheld), line in zip(catalog.SHAPES, lines):
+        name = shape.replace('x', ':')
+        head = '%s %s ' % (shape, handheld)
+        rest = line[len(head):]
+        if not line.startswith(head):
+            wrong = wrong or 'shapes.txt: a line that is not %s\'s, in its place' % name
+            pictures.append({'shape': name, 'handheld': handheld, 'file': None, 'why': 'no record'})
+        elif rest.startswith('none '):
+            pictures.append({'shape': name, 'handheld': handheld, 'file': None, 'why': catalog.clean(rest[5:])})
+        else:
+            m = PICTURE.match(rest[len(shape) + 5:]) if rest.startswith(shape + '.png ') else None
+            path = os.path.join(d, 'shapes', shape + '.png')
+            if not m:
+                why = 'its record is no record of a picture'
+            elif not catalog.is_plain(path):
+                why = 'shapes/%s.png is not there' % shape
+            elif catalog.sha256_of(path) != m.group(3):
+                why = 'shapes/%s.png is not the file its record names' % shape
+            elif catalog.png_size(path) != (int(m.group(1)), int(m.group(2))):
+                why = 'shapes/%s.png is not the size its record says' % shape
+            else:
+                pictures.append({'shape': name, 'handheld': handheld, 'file': 'shapes/%s.png' % shape,
+                                 'width': int(m.group(1)), 'height': int(m.group(2)), 'sha256': m.group(3),
+                                 'flat': m.group(4) == 'flat'})
+                continue
+            wrong = wrong or why
+            pictures.append({'shape': name, 'handheld': handheld, 'file': None, 'why': why})
+    return pictures, wrong
 
 
 def not_built(entry, d):
@@ -89,8 +147,8 @@ def not_built(entry, d):
     say anything of. build.log, where the job kept build-app's lines, has
     why."""
     os.makedirs(d, exist_ok=True)
-    log = [ln for ln in catalog.lines_of(os.path.join(d, 'build.log')) if ln][-30:] \
-        if os.path.isfile(os.path.join(d, 'build.log')) else []
+    log = [catalog.clean(ln, 300) for ln in catalog.lines_of(os.path.join(d, 'build.log')) if ln][-30:] \
+        if catalog.is_plain(os.path.join(d, 'build.log')) else []
     report = {'report': 1, 'id': entry['id'],
               'source': {'repository': entry['source'], 'tag': entry['tag'], 'commit': entry['commit'],
                          'subdir': entry['subdir'], 'compare': None},
@@ -103,7 +161,7 @@ def not_built(entry, d):
     o = ['## %s' % entry['id'], '', '**The build did not pass**, so nothing else was checked.', '',
          'From %s at `%s` (`%s`), folder `%s`.' % (entry['source'], entry['tag'], entry['commit'], entry['subdir'])]
     if log:
-        o += ['', '```'] + [ln.replace('```', "'''") for ln in log] + ['```']
+        o += ['', '```'] + [ln.replace('`', "'") for ln in log] + ['```']
     o += ['', '`zyper check --strict` and `zyper pack` say the same on your computer.']
     with open(os.path.join(d, 'report.md'), 'w') as f:
         f.write('\n'.join(o) + '\n')
@@ -150,34 +208,30 @@ def main():
     checks = {}
     checks['entry'] = 'passed' if facts else 'missing'
     checks['build'] = 'passed' if pack.get('twice') == 'same' and pack.get('sha256') else 'missing'
+    # The lint's verdict is its own last line, which counts what it refused:
+    # a finding this cannot take apart is still counted
     lint = []
     lint_path = os.path.join(d, 'lint.txt')
-    if os.path.isfile(lint_path):
-        for line in catalog.lines_of(lint_path):
+    checks['lint'] = 'missing'
+    if catalog.is_plain(lint_path):
+        lines = [ln for ln in catalog.lines_of(lint_path) if ln]
+        for line in lines[:-1]:
             words = line.split(': ', 3)
             if len(words) == 4 and words[0] in ('refused', 'note'):
                 lint.append({'level': words[0], 'rule': words[1], 'where': words[2], 'what': words[3]})
-        checks['lint'] = 'failed' if any(f['level'] == 'refused' for f in lint) else 'passed'
-    else:
-        checks['lint'] = 'missing'
+        total = re.match(r'lint: \d+ source files, \d+ programs, (\d+) refused, (\d+) notes\Z', lines[-1] if lines else '')
+        if total and len(lint) == int(total.group(1)) + int(total.group(2)):
+            checks['lint'] = 'failed' if int(total.group(1)) else 'passed'
     start = catalog.read_facts(os.path.join(d, 'start.txt'))
     checks['start'] = start.get('result', 'missing') if start else 'missing'
     if checks['start'] not in ('passed', 'failed', 'skipped'):
         checks['start'] = 'missing'
+    start = dict((catalog.clean(k, 16), catalog.clean(v, 400)) for k, v in start.items())
     pictures = []
-    shapes_path = os.path.join(d, 'shapes.txt')
-    if os.path.isfile(shapes_path):
-        for line in catalog.lines_of(shapes_path):
-            words = line.split(' ')
-            if len(words) == 7 and words[2] != 'none':
-                pictures.append({'shape': words[0].replace('x', ':'), 'handheld': words[1], 'file': 'shapes/' + words[2],
-                                 'width': int(words[3]), 'height': int(words[4]), 'sha256': words[5],
-                                 'flat': words[6] == 'flat'})
-            elif len(words) >= 3:
-                pictures.append({'shape': words[0].replace('x', ':'), 'handheld': words[1], 'file': None,
-                                 'why': ' '.join(words[3:])})
+    if catalog.is_plain(os.path.join(d, 'shapes.txt')):
+        pictures, wrong = pictures_of(d)
         good = [p for p in pictures if p['file'] and not p['flat']]
-        checks['pictures'] = 'passed' if len(good) == 3 else 'failed'
+        checks['pictures'] = 'passed' if not wrong and len(good) == len(catalog.SHAPES) else 'failed'
     else:
         checks['pictures'] = 'missing'
 
@@ -325,5 +379,5 @@ if __name__ == '__main__':
     try:
         sys.exit(main())
     except Refused as why:
-        sys.stderr.write('report: %s\n' % why)
+        sys.stderr.write('report: %s\n' % catalog.clean(str(why), 600))
         sys.exit(1)

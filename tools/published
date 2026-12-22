@@ -19,7 +19,7 @@
 set -eu
 
 die() {
-	echo "published: $*" >&2
+	printf 'published: %s\n' "$*" >&2
 	exit 1
 }
 
@@ -69,9 +69,9 @@ if get "apps-$LEVEL.txt"; then
 	sh "$FW/tools/catalog-key.sh" verify "$OUT/apps-$LEVEL.txt" "${ZYPEROS_CATALOG_KEYS:-$FW/res/apps/keys}" ||
 		die "the published list does not verify: nothing is built on it"
 	get built.txt || die "the latest release has a list and no built.txt"
-	echo "published: level $LEVEL's list, seq $(sed -n 's/^seq //p' "$OUT/apps-$LEVEL.txt" | sed -n 1p)"
+	printf "published: level %s's list, seq %s\n" "$LEVEL" "$(python3 "$(dirname "$0")/lib/catalog.py" seq "$OUT/apps-$LEVEL.txt")"
 else
 	: > "$OUT/apps-$LEVEL.txt"
 	[ -f "$OUT/built.txt" ] || : > "$OUT/built.txt"
-	echo "published: nothing yet for level $LEVEL (no apps-$LEVEL.txt in the latest release)"
+	printf 'published: nothing yet for level %s (no apps-%s.txt in the latest release)\n' "$LEVEL" "$LEVEL"
 fi

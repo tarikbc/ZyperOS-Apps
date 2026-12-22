@@ -32,7 +32,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 LIB=$HERE/lib/catalog.py
 
 die() {
-	echo "sign-list: $*" >&2
+	printf 'sign-list: %s\n' "$*" >&2
 	exit 1
 }
 
@@ -105,7 +105,7 @@ n=$(wc -c < "$LIST" | tr -d ' ')
 head -c "$n" "$TMP/signed" | cmp -s - "$LIST" || die "the signed list is not the list with a line added: nothing written"
 if [ -n "$APPCAT" ]; then
 	said=$("$APPCAT" "$TMP/signed" "$KEYS" "$LEVEL" 2>&1) || die "the firmware's reader refuses the signed list: $said"
-	echo "$said"
+	printf '%s\n' "$said"
 fi
 cp "$TMP/signed" "$OUT"
-echo "signed: $OUT: seq $(python3 "$LIB" seq "$OUT"), key $(tail -n 1 "$OUT" | cut -d' ' -f2)"
+printf 'signed: %s: seq %s, key %s\n' "$OUT" "$(python3 "$LIB" seq "$OUT")" "$(tail -n 1 "$OUT" | cut -d' ' -f2)"
