@@ -1,0 +1,60 @@
+#!/bin/sh
+# SPDX-License-Identifier: CC0-1.0
+# build-image: the SDK's image, built from what sdk-image.txt names.
+#
+#     sh sdk/build-image NAME
+#
+# It reads the base, the commit of ZyperOS and the toolchain file with its
+# SHA-256 from sdk-image.txt, refuses a placeholder, and runs docker build
+# on sdk/Dockerfile with them, as NAME. STAND_IN=yes in the environment
+# builds the fallback with Debian's compiler and no toolchain file (the
+# Dockerfile says what that is worth).
+#
+# The toolchain file's name ends with the CPU its programs run on. This
+# stops when that is not this computer's, before anything is downloaded.
+set -eu
+
+die() {
+	printf 'build-image: %s\n' "$*" >&2
+	exit 1
+}
+
+NAME=${1:-}
+[ -n "$NAME" ] || die "usage: sh sdk/build-image NAME"
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+line() { sed -n "s/^$1 //p" "$ROOT/sdk-image.txt" | sed -n 1p; }
+zero=0000000000000000000000000000000000000000
+zero64=$zero${zero%0000000000000000}
+
+base=$(line base)
+case $base in
+*@sha256:$zero64 | '') die "sdk-image.txt: base is still the placeholder. Name a debian bookworm-slim image by its digest" ;;
+*@sha256:*) ;;
+*) die "sdk-image.txt: base is named by its digest (debian@sha256:...)" ;;
+esac
+fw=$(line firmware)
+printf '%s' "$fw" | grep -Eq '^[0-9a-f]{40}$' && [ "$fw" != "$zero" ] ||
+	die "sdk-image.txt: firmware is still the placeholder. Name a commit of ZyperOS that has the SDK"
+
+set -- --build-arg "BASE=$base" --build-arg "FIRMWARE_COMMIT=$fw"
+if [ "${STAND_IN:-no}" = yes ]; then
+	echo "build-image: THE STAND-IN: Debian's compiler, no toolchain file. For trying; no pack of it is published"
+	set -- "$@" --build-arg STAND_IN=yes
+else
+	url=$(line toolchain)
+	sum=$(line toolchain-sha256)
+	file=${url##*/}
+	case $url in https://*/zyperos-sdk-toolchain-*-linux-*.tar.xz) ;; *) die "sdk-image.txt: toolchain is the https address of a zyperos-sdk-toolchain-<version>-linux-<cpu>.tar.xz" ;; esac
+	printf '%s' "$sum" | grep -Eq '^[0-9a-f]{64}$' && [ "$sum" != "$zero64" ] ||
+		die "sdk-image.txt: toolchain-sha256 is still the placeholder. It is the line of the .sha256 beside the toolchain file"
+	cpu=${file%.tar.xz}
+	cpu=${cpu##*-linux-}
+	[ "$cpu" = "$(uname -m)" ] ||
+		die "$file is for $cpu, and this computer is $(uname -m): the image is built on the toolchain file's CPU (the repository variable CATALOG_BUILD_RUNNER names the runner)"
+	set -- "$@" --build-arg "TOOLCHAIN_URL=$url" --build-arg "TOOLCHAIN_SHA256=$sum"
+fi
+if [ -n "${GITHUB_REPOSITORY:-}" ]; then
+	set -- "$@" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+		--label "org.opencontainers.image.revision=${GITHUB_SHA:-}"
+fi
+docker build -f "$ROOT/sdk/Dockerfile" "$@" -t "$NAME" "$ROOT/sdk"

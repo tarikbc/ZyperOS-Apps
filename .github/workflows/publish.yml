@@ -51,7 +51,10 @@ defaults:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    # Where the SDK's image runs: the CPU of the toolchain file it was made
+    # from (sdk-image.txt). An arm64 runner's label for a linux-aarch64
+    # file, in the repository variable; x86_64 with none.
+    runs-on: ${{ vars.CATALOG_BUILD_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 120
     permissions:
       contents: read
@@ -72,7 +75,8 @@ jobs:
       - name: Is the catalog set up to publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I tools/ready --live "$GITHUB_REPOSITORY"
+          BUILD_RUNNER: ${{ vars.CATALOG_BUILD_RUNNER }}
+        run: python3 -I tools/ready --live "$GITHUB_REPOSITORY" --build-runner "$BUILD_RUNNER"
 
       - name: Which ZyperOS the tools are from
         id: pin
@@ -207,7 +211,8 @@ jobs:
       - name: Is the catalog set up to publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I tools/ready --live "$GITHUB_REPOSITORY"
+          BUILD_RUNNER: ${{ vars.CATALOG_BUILD_RUNNER }}
+        run: python3 -I tools/ready --live "$GITHUB_REPOSITORY" --build-runner "$BUILD_RUNNER"
 
       # The key is in this one step's environment, and in no other's
       - name: Sign each list, and verify what was signed

@@ -1,20 +1,50 @@
-# The container every app is built in, and the ZyperOS it is made from.
+# The container every app is built in, and what it is made from. Each value
+# below is a PLACEHOLDER until its line here says otherwise: tools/ready
+# names the ones that are, and nothing is built for the store, signed or
+# published while one is left.
 #
 # image     The SDK's image, by its digest, never by a tag: the same digest
 #           is the same compiler and the same libraries for everyone who
 #           builds an app. It is built from sdk/Dockerfile by
 #           .github/workflows/sdk-image.yml, which prints its digest; a pull
-#           request then writes that digest here. The digest below is a
-#           PLACEHOLDER: no image has been built yet, and tools/build-app
-#           refuses to build until one has.
+#           request then writes that digest here. PLACEHOLDER: no image has
+#           been built yet, and tools/build-app refuses to build until one
+#           has.
 # firmware  The commit of https://github.com/tarikbc/ZyperOS the image's SDK
 #           is taken from, and the one the workflows check out for the
-#           firmware's own tools (zyper, catalog-key.sh, appcat-check). Also
-#           a PLACEHOLDER, until the SDK is on the firmware's main.
-# base      The Debian image the SDK's image starts from, by its digest. A
-#           PLACEHOLDER too: sdk-image.yml refuses to build on it.
+#           firmware's own tools (zyper, catalog-key.sh, appcat-check). It
+#           must be one whose reader of a manifest and of the list take the
+#           `card` permission (src/zypack.c, src/appcat.c) and whose
+#           tools/appcat-check has --lines and --keep: with an older one an
+#           app that asks for the whole card is refused as a manifest spelled
+#           wrong, and no list is read back. PLACEHOLDER, until the SDK is
+#           on the firmware's main.
+# base      The Debian image the SDK's image starts from, by its digest. Its
+#           glibc must be at least the toolchain file's (its README.txt says
+#           which). PLACEHOLDER: sdk-image.yml refuses to build on it.
+# toolchain, toolchain-sha256
+#           The handhelds' own C toolchain, as a ZyperOS release carries it:
+#           the address of zyperos-sdk-toolchain-<version>-linux-<cpu>.tar.xz
+#           and the SHA-256 in the .sha256 beside it (make -C plastron
+#           sdk-toolchain writes both). An app is compiled against the very
+#           headers, and linked to the very libraries, it will run with, and
+#           packed with that file's own mksquashfs. PLACEHOLDER: no release
+#           carries the file yet.
 #
-# A new SDK is three new lines here, by pull request, like any other change.
+#           <cpu> is the CPU the file's programs run on, and so the CPU of
+#           the image and of every runner that builds an app. The one made
+#           so far is linux-aarch64, which no x86_64 runner runs. So one of
+#           two things, and tools/ready refuses while neither is so: this
+#           line names a linux-x86_64 file, and the jobs run where they run
+#           by default; or it names a linux-aarch64 file, and the
+#           repository variable CATALOG_BUILD_RUNNER names an arm64 runner
+#           (which arm64 runners GitHub gives a public repository, and
+#           under which label, is to be looked up when this is set up: none
+#           is written here as a fact).
+#
+# A new SDK is new lines here, by pull request, like any other change.
 image ghcr.io/tarikbc/zyperos-apps-sdk@sha256:0000000000000000000000000000000000000000000000000000000000000000
 firmware 0000000000000000000000000000000000000000
 base debian@sha256:0000000000000000000000000000000000000000000000000000000000000000
+toolchain https://github.com/tarikbc/ZyperOS/releases/download/v0.0.0/zyperos-sdk-toolchain-0.0.0-linux-aarch64.tar.xz
+toolchain-sha256 0000000000000000000000000000000000000000000000000000000000000000

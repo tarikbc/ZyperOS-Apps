@@ -1,10 +1,13 @@
 # The SDK's image: where the catalog builds every app, and where a maker can
 # build one to get the same bytes. .github/workflows/sdk-image.yml builds
-# it and prints its digest, which sdk-image.txt then names.
+# it from the lines of sdk-image.txt and prints its digest, which
+# sdk-image.txt then names.
 #
 #     docker build -f sdk/Dockerfile \
 #         --build-arg BASE=debian@sha256:<digest of a bookworm-slim> \
 #         --build-arg FIRMWARE_COMMIT=<a commit of ZyperOS> \
+#         --build-arg TOOLCHAIN_URL=<.../zyperos-sdk-toolchain-<version>-linux-<cpu>.tar.xz> \
+#         --build-arg TOOLCHAIN_SHA256=<the line of its .sha256> \
 #         -t zyperos-apps-sdk sdk
 #
 # What is in it, and where tools/build-app and tools/shots expect it:
@@ -16,29 +19,36 @@
 #                           typefaces
 #   /opt/zyperos/sdk/build  libzyper for the image's own CPU, for `zyper run`
 #                           (pictures of an app), and the manifest's reader
-#   ZYPER_CC, ZYPER_SYSROOT the compiler for the handhelds and the folder
-#                           with their SDL2 and SDL2_ttf, as `zyper build
-#                           --device` reads them
+#   /opt/zyperos/TOOLCHAIN  one line: which compiler this image has
+#   /opt/zyper-toolchain    the handhelds' own C toolchain, as a ZyperOS
+#                           release carries it
+#   ZYPER_CC, ZYPER_SYSROOT, ZYPER_MKSQUASHFS, ZYPER_UNSQUASHFS
+#                           that toolchain's compiler, its sysroot and its
+#                           own squashfs tools, as `zyper` reads them
 #   zyper                   on the PATH
 #
-# THE COMPILER IS A STAND-IN. A handheld's own compiler and libraries are
-# the ones its ZyperOS image is built with: Buildroot's toolchain
-# (aarch64-buildroot-linux-gnu-gcc) and its sysroot, with the image's glibc,
-# SDL2 2.32 and SDL2_ttf. Today they exist only inside the build of a
-# ZyperOS image (plastron's host/ folder, hours of Buildroot), and no
-# release publishes them. What is missing is that one file: a ZyperOS
-# release asset with host/bin's compiler and host/aarch64-buildroot-linux-gnu/
-# sysroot, a few hundred MB, with its SHA-256 in the release's SHA256SUMS.
-# When it exists, give it here as TOOLCHAIN_URL and TOOLCHAIN_SHA256 and this
-# file uses it; nothing else changes.
+# The toolchain is one file of a ZyperOS release (plastron's `make
+# sdk-toolchain`): zyperos-sdk-toolchain-<version>-linux-<cpu>.tar.xz, with
+# its SHA-256 in a .sha256 beside it. It has one folder at its top;
+# relocate-sdk.sh in it is run once where it is unpacked; its compiler is
+# bin/aarch64-buildroot-linux-gnu-gcc, Buildroot's wrapper, which gives the
+# compiler behind it the sysroot and the flags the image was built with
+# (never the .br_real beside it); its sysroot is
+# aarch64-buildroot-linux-gnu/sysroot; and a pack is made with its own
+# bin/mksquashfs and read with its bin/unsquashfs, since another version of
+# squashfs-tools can make other bytes from the same files.
 #
-# Until then the image builds with Debian's own: gcc for aarch64 and
-# Debian 12's SDL2 (2.26) and SDL2_ttf for arm64. A program built with them
-# asks for an older glibc and an older SDL2 than any ZyperOS image has, so it
-# starts on a handheld; but it was not compiled against the headers of the
-# SDL2 it will run with, and a pack built here is not the bytes the real
-# toolchain makes. Good for trying the catalog's path. Not what the store
-# should publish.
+# Its programs run on one CPU, the <cpu> of its name: an image is built from
+# it only on that CPU, and this file stops on any other.
+#
+# THE STAND-IN. With STAND_IN=yes and no toolchain, the image is built with
+# Debian's own compiler for aarch64, Debian's SDL2 and Debian's
+# squashfs-tools. It is a fallback for trying the catalog's path on a
+# computer that has no toolchain file, and nothing else: its packs are not
+# the bytes the handhelds' toolchain makes, the image says so in
+# /opt/zyperos/TOOLCHAIN, tools/build-app marks every pack built in it, and
+# tools/make-list never lists one. Without STAND_IN=yes a build with no
+# toolchain stops.
 ARG BASE=debian:bookworm-slim
 FROM ${BASE}
 
@@ -46,19 +56,24 @@ ARG FIRMWARE_REPO=https://github.com/tarikbc/ZyperOS
 ARG FIRMWARE_COMMIT
 ARG TOOLCHAIN_URL=
 ARG TOOLCHAIN_SHA256=
+ARG STAND_IN=no
 
-# The tools `zyper` asks for (a C compiler, make, pkg-config, python3,
-# mksquashfs and unsquashfs), SDL2 and SDL2_ttf for the image's own CPU, and
-# the stand-in: Debian's compiler for aarch64 with arm64's SDL2
+# The tools `zyper` asks for (a C compiler, make, pkg-config, python3), and
+# SDL2 and SDL2_ttf for the image's own CPU, for pictures of an app. For the
+# stand-in alone: Debian's compiler for aarch64 with arm64's SDL2, and
+# Debian's squashfs-tools.
 RUN set -eu; \
-    dpkg --add-architecture arm64; \
     apt-get update; \
-    cross=gcc-aarch64-linux-gnu; \
-    [ "$(dpkg --print-architecture)" != arm64 ] || cross=; \
+    extra=; \
+    if [ "$STAND_IN" = yes ] && [ -z "$TOOLCHAIN_URL" ]; then \
+        dpkg --add-architecture arm64; \
+        apt-get update; \
+        extra="squashfs-tools libsdl2-dev:arm64 libsdl2-ttf-dev:arm64"; \
+        [ "$(dpkg --print-architecture)" = arm64 ] || extra="$extra gcc-aarch64-linux-gnu"; \
+    fi; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates curl git make gcc libc6-dev pkg-config python3 squashfs-tools xz-utils \
-        libsdl2-dev libsdl2-ttf-dev \
-        $cross libsdl2-dev:arm64 libsdl2-ttf-dev:arm64; \
+        ca-certificates curl git make gcc libc6-dev pkg-config python3 xz-utils \
+        libsdl2-dev libsdl2-ttf-dev $extra; \
     rm -rf /var/lib/apt/lists/*
 
 # ZyperOS at one commit, and of it only what zyper needs
@@ -87,49 +102,75 @@ RUN set -eu; \
     ln -s /opt/zyperos/sdk/bin/zyper /usr/local/bin/zyper
 
 # ---- The compiler for the handhelds --------------------------------------
-# /opt/zyper-cc is the compiler and /opt/zyper-sysroot the folder whose
-# usr/include/SDL2 and usr/lib are the handheld's, whichever of the two
-# below made them.
+# /opt/zyper/bin/cc, mksquashfs and unsquashfs and /opt/zyper/sysroot are
+# what the image's environment names, whichever of the two below made them:
+# each is one line that runs the real program by its own path, which is how
+# Buildroot's wrapper finds its sysroot.
 RUN set -eu; \
+    mkdir -p /opt/zyper/bin; \
+    run() { printf '#!/bin/sh\nexec %s "$@"\n' "$2" > "/opt/zyper/bin/$1"; chmod 0755 "/opt/zyper/bin/$1"; }; \
     if [ -n "$TOOLCHAIN_URL" ]; then \
-        # The handhelds' own: the release's file, checked before it is opened
-        [ -n "$TOOLCHAIN_SHA256" ] || { echo "TOOLCHAIN_URL without TOOLCHAIN_SHA256" >&2; exit 1; }; \
-        curl --fail --silent --show-error --location --proto '=https' -o /tmp/toolchain.tar.xz "$TOOLCHAIN_URL"; \
-        echo "$TOOLCHAIN_SHA256  /tmp/toolchain.tar.xz" | sha256sum -c -; \
-        mkdir -p /opt/zyper-toolchain; \
-        tar -xJf /tmp/toolchain.tar.xz -C /opt/zyper-toolchain --strip-components=1; \
-        rm /tmp/toolchain.tar.xz; \
-        gcc=/opt/zyper-toolchain/bin/aarch64-buildroot-linux-gnu-gcc; \
-        ln -s /opt/zyper-toolchain/aarch64-buildroot-linux-gnu/sysroot /opt/zyper-sysroot; \
-        echo "the handhelds' own toolchain, $TOOLCHAIN_SHA256" > /opt/zyperos/TOOLCHAIN; \
-    else \
-        # The stand-in: Debian's. Its arm64 libraries are in
+        # The handhelds' own. Its name says which CPU its programs run on.
+        file=${TOOLCHAIN_URL##*/}; \
+        case $file in \
+        zyperos-sdk-toolchain-*-linux-"$(uname -m)".tar.xz) ;; \
+        zyperos-sdk-toolchain-*-linux-*.tar.xz) echo "$file is not for this CPU ($(uname -m)): build this image on the CPU the toolchain file names" >&2; exit 1 ;; \
+        *) echo "$file is no toolchain file of a ZyperOS release (zyperos-sdk-toolchain-<version>-linux-<cpu>.tar.xz)" >&2; exit 1 ;; \
+        esac; \
+        printf '%s' "$TOOLCHAIN_SHA256" | grep -Eq '^[0-9a-f]{64}$' || { echo "TOOLCHAIN_SHA256 is not the SHA-256 of the toolchain file (its .sha256)" >&2; exit 1; }; \
+        # Checked before it is opened
+        curl --fail --silent --show-error --location --proto '=https' -o "/tmp/$file" "$TOOLCHAIN_URL"; \
+        echo "$TOOLCHAIN_SHA256  /tmp/$file" | sha256sum -c -; \
+        # One folder at its top, and its own script run once where it stays
+        mkdir /opt/zyper-toolchain; \
+        tar -xJf "/tmp/$file" -C /opt/zyper-toolchain --strip-components=1; \
+        rm "/tmp/$file"; \
+        /opt/zyper-toolchain/relocate-sdk.sh; \
+        T=/opt/zyper-toolchain; \
+        test -x "$T/bin/aarch64-buildroot-linux-gnu-gcc"; \
+        test -x "$T/bin/aarch64-buildroot-linux-gnu-gcc.br_real"; \
+        test -x "$T/bin/mksquashfs"; \
+        test -x "$T/bin/unsquashfs"; \
+        run cc "$T/bin/aarch64-buildroot-linux-gnu-gcc"; \
+        run mksquashfs "$T/bin/mksquashfs"; \
+        run unsquashfs "$T/bin/unsquashfs"; \
+        ln -s "$T/aarch64-buildroot-linux-gnu/sysroot" /opt/zyper/sysroot; \
+        echo "the handhelds' own toolchain: ${file%.tar.xz}, sha256 $TOOLCHAIN_SHA256" > /opt/zyperos/TOOLCHAIN; \
+    elif [ "$STAND_IN" = yes ]; then \
+        # THE STAND-IN, and said to be one. Debian's arm64 libraries are in
         # /usr/lib/aarch64-linux-gnu and its SDL2 headers in /usr/include/SDL2
         gcc=/usr/bin/aarch64-linux-gnu-gcc; \
         [ -x "$gcc" ] || gcc=/usr/bin/gcc; \
-        mkdir -p /opt/zyper-sysroot/usr/include; \
-        ln -s /usr/include/SDL2 /opt/zyper-sysroot/usr/include/SDL2; \
-        ln -s /usr/lib/aarch64-linux-gnu /opt/zyper-sysroot/usr/lib; \
-        echo "a stand-in: Debian's gcc for aarch64 and Debian's SDL2" > /opt/zyperos/TOOLCHAIN; \
+        run cc "$gcc"; \
+        run mksquashfs /usr/bin/mksquashfs; \
+        run unsquashfs /usr/bin/unsquashfs; \
+        mkdir -p /opt/zyper/sysroot/usr/include; \
+        ln -s /usr/include/SDL2 /opt/zyper/sysroot/usr/include/SDL2; \
+        ln -s /usr/lib/aarch64-linux-gnu /opt/zyper/sysroot/usr/lib; \
+        echo "a stand-in, not the handhelds' toolchain: Debian's gcc for aarch64, Debian's SDL2 and squashfs-tools. For trying; never published" > /opt/zyperos/TOOLCHAIN; \
+    else \
+        echo "no toolchain: give TOOLCHAIN_URL and TOOLCHAIN_SHA256 (sdk-image.txt), or STAND_IN=yes for an image that only tries the path" >&2; \
+        exit 1; \
     fi; \
-    printf '#!/bin/sh\nexec %s "$@"\n' "$gcc" > /opt/zyper-cc; \
-    chmod 0755 /opt/zyper-cc; \
-    test -f /opt/zyper-sysroot/usr/include/SDL2/SDL.h; \
-    test -f /opt/zyper-sysroot/usr/include/SDL2/SDL_ttf.h
+    test -f /opt/zyper/sysroot/usr/include/SDL2/SDL.h; \
+    test -f /opt/zyper/sysroot/usr/include/SDL2/SDL_ttf.h
 
-ENV ZYPER_CC=/opt/zyper-cc \
-    ZYPER_SYSROOT=/opt/zyper-sysroot \
+ENV ZYPER_CC=/opt/zyper/bin/cc \
+    ZYPER_SYSROOT=/opt/zyper/sysroot \
+    ZYPER_MKSQUASHFS=/opt/zyper/bin/mksquashfs \
+    ZYPER_UNSQUASHFS=/opt/zyper/bin/unsquashfs \
     ZYPER_ZYPACK_CHECK=/opt/zyperos/sdk/build/zypack-check \
     LC_ALL=C
 
-# The image proves itself before it is anyone's: the SDK's own example,
-# checked, built for the handhelds and packed, twice, to the same bytes.
-# (Not --strict: the example has no pictures of its own yet.)
+# The image proves itself before it is anyone's: the SDK's own example, as
+# the catalog holds an app (the strict check, the pack, the strict check of
+# the pack), twice, to the same bytes.
 RUN set -eu; \
     for n in 1 2; do \
         cp -R /opt/zyperos/sdk/examples/hello-buttons /tmp/hello$n; \
+        zyper check --strict /tmp/hello$n; \
         SOURCE_DATE_EPOCH=0 zyper pack /tmp/hello$n; \
-        zyper check /tmp/hello$n/build/hello-buttons-*.zyper; \
+        zyper check --strict /tmp/hello$n/build/hello-buttons-*.zyper; \
     done; \
     cmp /tmp/hello1/build/hello-buttons-*.zyper /tmp/hello2/build/hello-buttons-*.zyper; \
     rm -rf /tmp/hello1 /tmp/hello2

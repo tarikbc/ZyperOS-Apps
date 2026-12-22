@@ -2,15 +2,24 @@
 # SPDX-License-Identifier: CC0-1.0
 """ready: is this catalog set up to publish?
 
-    tools/ready [--root DIR] [--live OWNER/NAME]
+    tools/ready [--root DIR] [--live OWNER/NAME] [--build-runner LABEL]
 
 The repository starts with placeholders where only its maintainer can put
 the real thing, and a catalog that publishes with one of them still in
 place publishes without one of its locks. So the jobs that publish run this
 first, and the job that holds the key runs it again before it signs:
 
-- sdk-image.txt names the SDK's image and its base by a real digest, and a
-  real commit of ZyperOS.
+- sdk-image.txt names the SDK's image and its base by a real digest, a
+  real commit of ZyperOS, and the toolchain file of a ZyperOS release with
+  its SHA-256.
+- That file's programs run on one CPU, the one its name ends with, and
+  every app is built on it. A linux-x86_64 file needs nothing more. A
+  linux-aarch64 file needs an arm64 runner, named by the repository
+  variable CATALOG_BUILD_RUNNER, which the workflows hand in here as LABEL.
+  With an aarch64 file and no runner named, apps would be built where the
+  compiler does not run: refused. (That the label is an arm64 runner's is
+  not something this can know. tools/build-app stops on the runner itself
+  when docker there is not the image's CPU.)
 - rulesets/main.json requires the status `checks` from GitHub Actions
   (integration 15368) and the status `board/decision` from the ZyperOS
   Board's own GitHub App: its integration id is 0 in the file until the app
@@ -42,13 +51,23 @@ import catalog  # noqa: E402
 ACTIONS = 15368          # GitHub Actions, as an integration: who sets `checks`
 OWNED = ('/.github/', '/tools/', '/rulesets/', '/sdk/', '/sdk-image.txt', '/stops.txt', '/left.txt')
 DIGEST = re.compile(r'[^@\s]+@sha256:([0-9a-f]{64})\Z')
+TOOLCHAIN = re.compile(r'https://[A-Za-z0-9._~/-]+/zyperos-sdk-toolchain-[A-Za-z0-9._-]+-linux-(aarch64|x86_64)\.tar\.xz\Z')
 
 
-def of_file(root):
+def of_file(root, runner):
     """What the repository's own files lack, and the two integration ids
     the ruleset names."""
     lacks = []
     facts = catalog.read_facts(os.path.join(root, 'sdk-image.txt'))
+    file_ = TOOLCHAIN.match(facts.get('toolchain', ''))
+    if not file_:
+        lacks.append('sdk-image.txt: toolchain is not the address of a '
+                     'zyperos-sdk-toolchain-<version>-linux-<cpu>.tar.xz')
+    if not catalog.HEX64.match(facts.get('toolchain-sha256', '')) or facts.get('toolchain-sha256') == '0' * 64:
+        lacks.append('sdk-image.txt: toolchain-sha256 is still the placeholder: no release\'s toolchain file is named')
+    if file_ and file_.group(1) == 'aarch64' and not runner:
+        lacks.append('sdk-image.txt names a linux-aarch64 toolchain file, and no arm64 runner is named '
+                     '(the repository variable CATALOG_BUILD_RUNNER): name one, or a linux-x86_64 file')
     for key in ('image', 'base'):
         m = DIGEST.match(facts.get(key, ''))
         if not m or m.group(1) == '0' * 64:
@@ -139,13 +158,17 @@ def main():
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument('--root')
     ap.add_argument('--live')
+    ap.add_argument('--build-runner', default='')
     ap.add_argument('-h', '--help', action='store_true')
     a = ap.parse_args()
     if a.help:
         sys.stdout.write(__doc__)
         return 0
     root = os.path.abspath(a.root or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-    lacks, board = of_file(root)
+    runner = a.build_runner.strip()
+    if runner and not re.match(r'[A-Za-z0-9._-]{1,64}\Z', runner):
+        raise catalog.Refused('--build-runner is a runner\'s label')
+    lacks, board = of_file(root, runner)
     if a.live and not lacks:
         lacks += of_github(a.live, board)
     for line in lacks:
@@ -154,8 +177,9 @@ def main():
         print('ready: no. Nothing is built for the store, signed or published until the %d above are set'
               % len(lacks))
         return 1
-    print('ready: sdk-image.txt, the ruleset and the code owners are set%s'
-          % (', and GitHub holds the branch to them' if a.live else ''))
+    print('ready: sdk-image.txt, the ruleset and the code owners are set%s%s'
+          % (', and GitHub holds the branch to them' if a.live else '',
+             '; apps are built on the runner "%s"' % runner if runner else ''))
     return 0
 
 

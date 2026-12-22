@@ -1,11 +1,23 @@
 # The SDK's image: the container every app is built in (sdk/Dockerfile).
 #
 # Started by hand, or by a change to sdk/ on main. It builds the image from
-# the base and the commit of ZyperOS that sdk-image.txt names, pushes it to
-# this repository's packages, and prints its digest. Nothing uses the new
-# image until a pull request writes that digest into sdk-image.txt: a new
-# compiler changes every pack's bytes, so it comes in by review, like any
-# other change.
+# what sdk-image.txt names (the base, the commit of ZyperOS, the toolchain
+# file of a ZyperOS release and its SHA-256), pushes it to this repository's
+# packages, and prints its digest. Nothing uses the new image until a pull
+# request writes that digest into sdk-image.txt: a new compiler changes
+# every pack's bytes, so it comes in by review, like any other change.
+#
+# The toolchain file's programs run on one CPU, the one its name ends with,
+# and the image is built on that CPU. So this runs on the runner the
+# repository variable CATALOG_BUILD_RUNNER names, and on ubuntu-24.04
+# (x86_64) with none. The file made so far is linux-aarch64: for it the
+# variable must name an arm64 runner. Which arm64 runners GitHub gives a
+# public repository, and under which label, is looked up when this is set
+# up; the Dockerfile stops when the runner's CPU is not the file's.
+#
+# Started by hand with "stand-in" ticked, it builds the fallback image
+# (Debian's compiler, no toolchain file) under another name, :stand-in, for
+# trying the path. A pack built in it is marked and never listed.
 #
 # A pull request that changes sdk/ builds the image the same way and pushes
 # nothing, to try it. That is a job of its own, `try`, because it builds a
@@ -19,6 +31,11 @@ name: SDK image
 
 on:
   workflow_dispatch:
+    inputs:
+      stand_in:
+        description: "The stand-in (Debian's compiler, no toolchain file): for trying, never published from"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: ['sdk/**']
@@ -39,7 +56,7 @@ defaults:
 jobs:
   try:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CATALOG_BUILD_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -50,78 +67,48 @@ jobs:
 
       - name: Build, and the example packed twice inside it
         run: |
-          base=$(sed -n 's/^base //p' sdk-image.txt | sed -n 1p)
-          fw=$(sed -n 's/^firmware //p' sdk-image.txt | sed -n 1p)
-          zero=0000000000000000000000000000000000000000
-          case $base in
-          *@sha256:$zero$zero | '') echo "sdk-image.txt: base is still the placeholder. Name a debian bookworm-slim image by its digest." >&2; exit 1 ;;
-          *@sha256:*) ;;
-          *) echo "sdk-image.txt: base is named by its digest (debian@sha256:...)" >&2; exit 1 ;;
-          esac
-          if ! printf '%s' "$fw" | grep -Eq '^[0-9a-f]{40}$' || [ "$fw" = "$zero" ]; then
-            echo "sdk-image.txt: firmware is still the placeholder. Name a commit of ZyperOS that has the SDK." >&2
-            exit 1
-          fi
-          docker build -f sdk/Dockerfile --build-arg "BASE=$base" --build-arg "FIRMWARE_COMMIT=$fw" -t sdk-try sdk
+          sh sdk/build-image sdk-try
           printf 'Built, not pushed. Its compiler: %s\n' "$(docker run --rm --network none sdk-try cat /opt/zyperos/TOOLCHAIN)"
 
   image:
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CATALOG_BUILD_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     permissions:
       contents: read
       packages: write
     env:
       IMAGE: ghcr.io/${{ github.repository }}-sdk
+      STAND_IN: ${{ inputs.stand_in && 'yes' || 'no' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: What it is built from
-        id: from
-        run: |
-          base=$(sed -n 's/^base //p' sdk-image.txt | sed -n 1p)
-          fw=$(sed -n 's/^firmware //p' sdk-image.txt | sed -n 1p)
-          zero=0000000000000000000000000000000000000000
-          case $base in
-          *@sha256:$zero$zero | '') echo "sdk-image.txt: base is still the placeholder. Name a debian bookworm-slim image by its digest." >&2; exit 1 ;;
-          *@sha256:*) ;;
-          *) echo "sdk-image.txt: base is named by its digest (debian@sha256:...)" >&2; exit 1 ;;
-          esac
-          if ! printf '%s' "$fw" | grep -Eq '^[0-9a-f]{40}$' || [ "$fw" = "$zero" ]; then
-            echo "sdk-image.txt: firmware is still the placeholder. Name a commit of ZyperOS that has the SDK." >&2
-            exit 1
-          fi
-          printf 'base=%s\nfirmware=%s\n' "$base" "$fw" >> "$GITHUB_OUTPUT"
-
       - name: Build, and the example packed twice inside it
-        env:
-          BASE: ${{ steps.from.outputs.base }}
-          FIRMWARE: ${{ steps.from.outputs.firmware }}
+        id: build
         run: |
-          docker build -f sdk/Dockerfile --build-arg "BASE=$BASE" --build-arg "FIRMWARE_COMMIT=$FIRMWARE" \
-            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            -t "$IMAGE:$FIRMWARE" sdk
+          tag=$(sed -n 's/^firmware //p' sdk-image.txt | sed -n 1p)
+          [ "$STAND_IN" != yes ] || tag=stand-in
+          sh sdk/build-image "$IMAGE:$tag"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
 
       # The token is in this one step's environment
       - name: Push, and say the digest
         env:
-          FIRMWARE: ${{ steps.from.outputs.firmware }}
+          TAG: ${{ steps.build.outputs.tag }}
           TOKEN: ${{ github.token }}
         run: |
           printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker push "$IMAGE:$FIRMWARE"
-          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$FIRMWARE")
+          docker push "$IMAGE:$TAG"
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$TAG")
           docker logout ghcr.io
           {
-            echo "The SDK's image is pushed. To build apps in it, a pull request changes this line of sdk-image.txt:"
+            echo "The SDK's image is pushed, for $(uname -m). To build apps in it, a pull request changes this line of sdk-image.txt:"
             echo
             echo '```'
             printf 'image %s\n' "$digest"
             echo '```'
             echo
-            printf 'Its compiler: %s\n' "$(docker run --rm --network none "$IMAGE:$FIRMWARE" cat /opt/zyperos/TOOLCHAIN)"
+            printf 'Its compiler: %s\n' "$(docker run --rm --network none "$IMAGE:$TAG" cat /opt/zyperos/TOOLCHAIN)"
           } | tee -a "$GITHUB_STEP_SUMMARY"

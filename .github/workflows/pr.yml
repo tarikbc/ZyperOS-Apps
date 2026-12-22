@@ -47,7 +47,10 @@ jobs:
   # Never named "checks": that name is the status tools/verdict sets
   app:
     name: app
-    runs-on: ubuntu-24.04
+    # Where the SDK's image runs: the CPU of the toolchain file it was made
+    # from (sdk-image.txt). An arm64 runner's label for a linux-aarch64
+    # file, in the repository variable; x86_64 with none.
+    runs-on: ${{ vars.CATALOG_BUILD_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     env:
       ZYPEROS_FIRMWARE: ${{ github.workspace }}/firmware
@@ -205,8 +208,12 @@ jobs:
           retention-days: 7
 
       # What tools/verdict reads to set `checks`, what the publish job holds
-      # the merged app to (tools/reviewed), and what the Board reads: kept as
-      # long as an artifact can be
+      # the merged app to (tools/reviewed), and what the ZyperOS Board reads:
+      # kept as long as an artifact can be. The Board takes the file
+      # report.json at the top of the artifact named report-<id>, of the run
+      # the status `checks` links to, which is this run: neither name
+      # changes without the Board's reader (portal/src/apps-github.js in the
+      # firmware).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.report.outcome == 'success' }}
         with:
