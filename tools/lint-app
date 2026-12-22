@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: CC0-1.0
+"""lint-app: what `zyper check` does not hold an app to.
+
+    tools/lint-app [--firmware DIR] [--out FILE] apps/<id>/app.txt BUILT_DIR
+
+BUILT_DIR is what tools/build-app left for the app (out/<id>): its source in
+src/, its programs in device/, its manifest and its pack.
+
+| Rule | Refused |
+|---|---|
+| paths | A string in the source that starts with /mnt/, /sys/, /proc/ or /dev/: an app reads and writes only the folders zy_dir gives. `zyper check` warns of it; here it is refused. |
+| network | A network call with no `asks internet` in the manifest: in the source, a call of socket, connect, getaddrinfo and their like, of a curl_ function, or an #include of their headers; in the built programs, the same names among what they import, or libcurl among their libraries. |
+| process | Another program started, in the source or among the imports (fork, the exec family, system, popen, posix_spawn), unless the entry has `allow process-start`. |
+| license | A `license` that is not on the SDK's list of open ones (sdk/licenses.txt, with --firmware), no LICENSE file, or a LICENSE that is plainly another license's text. |
+| size | A pack over 100 MB. |
+| source | A manifest whose `source` is not the repository the entry builds from. |
+
+A note is not a refusal: it is for whoever reviews (a call by number through
+syscall(), a license whose text this does not know to compare).
+
+The source is searched with its comments and its strings taken out, so a
+word in a sentence is no call. It is a search, not a proof: the box is what
+holds an app (no network without `internet`), and this is what tells a
+reviewer before a handheld finds out.
+
+It prints a line for each finding, "refused: rule: where: what" or "note:
+...", writes the same to FILE (BUILT_DIR/lint.txt unless said), and ends with
+1 when anything is refused.
+"""
+import argparse
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+import catalog  # noqa: E402
+from catalog import Refused  # noqa: E402
+
+SOURCES = ('.c', '.h', '.cc', '.cpp', '.hpp')
+NET_CALLS = ('socket', 'socketpair', 'connect', 'bind', 'listen', 'accept', 'accept4', 'getaddrinfo',
+             'getnameinfo', 'gethostbyname', 'gethostbyname2', 'gethostbyaddr', 'sendto', 'recvfrom',
+             'sendmsg', 'recvmsg', 'res_query', 'res_search')
+NET_HEADERS = ('sys/socket.h', 'netdb.h', 'netinet/in.h', 'arpa/inet.h', 'curl/curl.h', 'resolv.h')
+EXEC_CALLS = ('fork', 'vfork', 'execl', 'execlp', 'execle', 'execv', 'execvp', 'execvpe', 'execve',
+              'fexecve', 'system', 'popen', 'posix_spawn', 'posix_spawnp')
+# The SDK's own library, built by zyper from the SDK's source and never from
+# the app's: what it imports is the system's business
+SDK_LIBRARY = 'lib/aarch64/libzyper.so.1'
+# Words only that license's text has, for the common ones
+LICENSE_WORDS = {
+    'MIT': 'Permission is hereby granted, free of charge',
+    'MIT-0': 'Permission is hereby granted, free of charge',
+    'ISC': 'Permission to use, copy, modify, and',
+    '0BSD': 'Permission to use, copy, modify, and',
+    'BSD-2-Clause': 'Redistribution and use in source and binary forms',
+    'BSD-3-Clause': 'Redistribution and use in source and binary forms',
+    'Apache-2.0': 'Apache License',
+    'GPL-2.0-only': 'GNU GENERAL PUBLIC LICENSE',
+    'GPL-2.0-or-later': 'GNU GENERAL PUBLIC LICENSE',
+    'GPL-3.0-only': 'GNU GENERAL PUBLIC LICENSE',
+    'GPL-3.0-or-later': 'GNU GENERAL PUBLIC LICENSE',
+    'AGPL-3.0-only': 'GNU AFFERO GENERAL PUBLIC LICENSE',
+    'AGPL-3.0-or-later': 'GNU AFFERO GENERAL PUBLIC LICENSE',
+    'LGPL-2.1-only': 'GNU LESSER GENERAL PUBLIC LICENSE',
+    'LGPL-2.1-or-later': 'GNU LESSER GENERAL PUBLIC LICENSE',
+    'LGPL-3.0-only': 'GNU LESSER GENERAL PUBLIC LICENSE',
+    'LGPL-3.0-or-later': 'GNU LESSER GENERAL PUBLIC LICENSE',
+    'MPL-2.0': 'Mozilla Public License',
+    'Zlib': 'This software is provided \'as-is\'',
+    'Unlicense': 'This is free and unencumbered software',
+    'BSL-1.0': 'Boost Software License',
+}
+
+
+def code_of(text):
+    """C source with its comments and the insides of its strings blanked,
+    line for line: what is left is what the compiler calls."""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        two = text[i:i + 2]
+        if two == '//':
+            while i < n and text[i] != '\n':
+                i += 1
+        elif two == '/*':
+            end = text.find('*/', i + 2)
+            end = n if end < 0 else end + 2
+            out.append(''.join('\n' if ch == '\n' else ' ' for ch in text[i:end]))
+            i = end
+        elif c in '"\'':
+            out.append(c)
+            i += 1
+            while i < n and text[i] != c and text[i] != '\n':
+                step = 2 if text[i] == '\\' and i + 1 < n and text[i + 1] != '\n' else 1
+                out.append(' ' * step)
+                i += step
+            if i < n and text[i] == c:
+                out.append(c)
+                i += 1
+        else:
+            out.append(c)
+            i += 1
+    return ''.join(out)
+
+
+def source_files(src):
+    for folder, dirs, files in os.walk(src):
+        dirs[:] = sorted(d for d in dirs if not d.startswith('.') and not (folder == src and d == 'build'))
+        for name in sorted(files):
+            if name.endswith(SOURCES) and not name.startswith('.'):
+                path = os.path.join(folder, name)
+                if os.path.isfile(path) and not os.path.islink(path):
+                    yield os.path.relpath(path, src), path
+
+
+def main():
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument('entry', nargs='?')
+    ap.add_argument('built', nargs='?')
+    ap.add_argument('--firmware')
+    ap.add_argument('--out')
+    ap.add_argument('-h', '--help', action='store_true')
+    a = ap.parse_args()
+    if a.help or not a.built:
+        sys.stdout.write(__doc__)
+        return 0 if a.help else 2
+    entry = catalog.read_entry(a.entry)
+    manifest = catalog.read_manifest(os.path.join(a.built, 'zyper.manifest'))
+    src = os.path.join(a.built, 'src')
+    if not os.path.isdir(src):
+        raise Refused('%s has no src folder: tools/build-app leaves it' % a.built)
+    internet = any(what == 'internet' for what, _ in manifest['asks'])
+    may_start = 'process-start' in entry['allow']
+    found = []           # (level, rule, where, what)
+
+    def refuse(rule, where, what):
+        found.append(('refused', rule, where, what))
+
+    def note(rule, where, what):
+        found.append(('note', rule, where, what))
+
+    # The source
+    net_call = re.compile(r'(?<![A-Za-z0-9_.>])(%s|curl_[a-z_]+)\s*\(' % '|'.join(NET_CALLS))
+    exec_call = re.compile(r'(?<![A-Za-z0-9_.>])(%s)\s*\(' % '|'.join(EXEC_CALLS))
+    include = re.compile(r'^\s*#\s*include\s*[<"](%s)[>"]' % '|'.join(re.escape(h) for h in NET_HEADERS))
+    path_in = re.compile(r'"/(mnt|sys|proc|dev)/[^"]*"?')
+    count = 0
+    for rel, path in source_files(src):
+        count += 1
+        with open(path, 'rb') as f:
+            text = f.read(8 << 20).decode('utf-8', 'replace')
+        raw = text.split('\n')
+        for n, line in enumerate(code_of(text).split('\n'), 1):
+            where = '%s:%d' % (rel, n)
+            original = raw[n - 1] if n <= len(raw) else ''
+            m = path_in.search(original)
+            if m and line[m.start():m.start() + 1] == '"':
+                refuse('paths', where, 'it names %s: an app reads and writes only the folders zy_dir gives'
+                       % m.group(0))
+            m = include.match(original) if line.lstrip().startswith('#') else None
+            if m and not internet:
+                refuse('network', where, 'it includes <%s>, and the manifest has no `asks internet`' % m.group(1))
+            m = net_call.search(line)
+            if m and not internet:
+                refuse('network', where, 'it calls %s(), and the manifest has no `asks internet`' % m.group(1))
+            m = exec_call.search(line)
+            if m and not may_start:
+                refuse('process', where, 'it calls %s(): an app starts no other program' % m.group(1))
+
+    # The built programs: what they ask the loader for
+    device = os.path.join(a.built, 'device')
+    programs = 0
+    for folder, dirs, files in os.walk(device):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(folder, name)
+            rel = os.path.relpath(path, device)
+            if rel == SDK_LIBRARY or os.path.islink(path):
+                continue
+            got = catalog.elf_imports(path)
+            if got is None:
+                continue
+            programs += 1
+            names, needed = got
+            if not internet:
+                for name_ in sorted(n for n in names if n in NET_CALLS or n.startswith('curl_')):
+                    refuse('network', rel, 'it imports %s, and the manifest has no `asks internet`' % name_)
+                for lib in sorted(n for n in needed if n.startswith('libcurl')):
+                    refuse('network', rel, 'it links %s, and the manifest has no `asks internet`' % lib)
+            if not may_start:
+                for name_ in sorted(n for n in names if n in EXEC_CALLS):
+                    refuse('process', rel, 'it imports %s: an app starts no other program' % name_)
+            if 'syscall' in names:
+                note('process', rel, 'it imports syscall(): a call by its number, which no name here tells of')
+    if not programs:
+        note('program', 'device/', 'no program built for the handhelds is here, so no imports were read')
+
+    # The license
+    license_ = manifest['license']
+    if a.firmware:
+        listed = [w for w in catalog.lines_of(os.path.join(a.firmware, 'sdk', 'licenses.txt'))
+                  if w and not w.startswith('#')]
+        if license_ not in listed:
+            refuse('license', 'zyper.manifest', '"%s" is not among the open licenses by their SPDX names '
+                   '(sdk/licenses.txt)' % license_)
+    else:
+        note('license', 'zyper.manifest', 'the SDK\'s list of open licenses was not read (--firmware)')
+    text_path = os.path.join(src, 'LICENSE')
+    if not os.path.isfile(text_path) or os.path.islink(text_path) or not os.path.getsize(text_path):
+        refuse('license', 'LICENSE', 'there is none: the text of the app\'s license')
+    else:
+        with open(text_path, 'rb') as f:
+            words = ' '.join(f.read(1 << 20).decode('utf-8', 'replace').split())
+        want = LICENSE_WORDS.get(license_)
+        if want is None:
+            note('license', 'LICENSE', 'its text is not compared with %s: read it' % license_)
+        elif want.lower() not in words.lower():
+            refuse('license', 'LICENSE', 'the manifest says %s, and this is not that license\'s text' % license_)
+
+    # The size, and whose the source is
+    pack = catalog.read_facts(os.path.join(a.built, 'pack.txt'))
+    if pack.get('size') and int(pack['size']) > catalog.PACK_MOST:
+        refuse('size', pack.get('file', 'the pack'), '%s bytes, and a pack is 100 MB at most' % pack['size'])
+    if not catalog.same_source(manifest['source'], entry['source']):
+        refuse('source', 'zyper.manifest', 'its source is %s, and the entry builds from %s'
+               % (manifest['source'], entry['source']))
+
+    lines = ['%s: %s: %s: %s' % f for f in found]
+    refused = sum(1 for f in found if f[0] == 'refused')
+    lines.append('lint: %d source files, %d programs, %d refused, %d notes'
+                 % (count, programs, refused, len(found) - refused))
+    with open(a.out or os.path.join(a.built, 'lint.txt'), 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+    print('\n'.join(lines))
+    return 1 if refused else 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Refused as why:
+        sys.stderr.write('lint-app: %s\n' % why)
+        sys.exit(1)

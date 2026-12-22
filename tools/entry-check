@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: CC0-1.0
+"""entry-check: an app's entry, before anything of it is fetched.
+
+    tools/entry-check apps/<id>/app.txt
+    tools/entry-check --base origin/main          the entry a pull request changes
+    tools/entry-check --manifest FILE apps/<id>/app.txt
+                                                  and the build its source's manifest says
+
+It holds an entry to the catalog's rules (README.md, "What is checked"):
+
+- Its fields: id, source, tag, commit, subdir, tested, each once and inside
+  its rule; the id its folder's name; the source an https address of a
+  public host; the commit a full hash.
+- The id free, or this source's already: no other entry has it, it is not in
+  left.txt, and where the published list offers it, it is from this source.
+- With --base, the pull request's whole diff: one app's app.txt and nothing
+  else. A pull request that deletes an entry takes the app out; one that
+  changes the catalog's own files changes no app, and one that does both is
+  refused.
+- With --manifest, the build: higher than the published one's and than any
+  build the store stopped, or the same build when the commit is the
+  published one.
+- With --firmware, the handhelds it was tested on are ones the SDK knows.
+
+Options: --root DIR (the catalog, this folder's unless said), --published
+FILE (the last published apps-<level>.txt; with none, nothing is published
+yet), --built FILE (the built.txt beside it), --firmware DIR (a ZyperOS
+checkout), --facts FILE (what it found, "key value" a line, for
+tools/report).
+
+It prints what it found and ends with 0, or the reason and 1. With --base it
+prints `kind app`, `kind leave` or `kind catalog` first, and the app's id.
+"""
+import argparse
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+import catalog  # noqa: E402
+from catalog import Refused  # noqa: E402
+
+
+def git(root, *args):
+    done = subprocess.run(('git', '-C', root) + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return done.returncode, done.stdout.decode('utf-8', 'replace')
+
+
+def changed(root, base):
+    """What the pull request changes against where it left `base`: (status,
+    path) pairs."""
+    rc, out = git(root, 'diff', '--name-status', '--no-renames', '-z', base + '...HEAD')
+    if rc:
+        raise Refused('git has no %s to compare with' % base)
+    words = out.split('\0')
+    return [(words[i][:1], words[i + 1]) for i in range(0, len(words) - 1, 2)]
+
+
+def kind_of(changes):
+    """A pull request is one app's entry, one app leaving, or the catalog's
+    own files; never two of them."""
+    if not changes:
+        raise Refused('this pull request changes nothing')
+    in_apps = [(st, p) for st, p in changes if p.startswith('apps/')]
+    if not in_apps:
+        return 'catalog', None
+    if len(in_apps) != len(changes):
+        other = sorted(p for st, p in changes if not p.startswith('apps/'))
+        raise Refused('this pull request changes an app and the catalog\'s own files (%s): one or the other'
+                      % ', '.join(other[:5]))
+    ids = sorted(set(p.split('/')[1] for st, p in in_apps))
+    if not all(catalog.id_ok(i) for i in ids):
+        raise Refused('this pull request changes a folder of apps/ whose name is no id')
+    if len(ids) != 1:
+        raise Refused('this pull request changes %d apps (%s): one app a pull request' % (len(ids), ', '.join(ids)))
+    for st, path in in_apps:
+        if path != 'apps/%s/app.txt' % ids[0]:
+            raise Refused('%s: an app\'s folder holds app.txt and nothing else; the rest is read from its source'
+                          % path)
+    return ('leave' if in_apps[0][0] == 'D' else 'app'), ids[0]
+
+
+def main():
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument('entry', nargs='?')
+    for name in ('--root', '--base', '--published', '--built', '--firmware', '--manifest', '--facts'):
+        ap.add_argument(name)
+    ap.add_argument('-h', '--help', action='store_true')
+    a = ap.parse_args()
+    if a.help or not (a.entry or a.base):
+        sys.stdout.write(__doc__)
+        return 0 if a.help else 2
+    root = os.path.abspath(a.root or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+    facts = {}
+
+    kind, app_id = 'app', None
+    if a.base:
+        kind, app_id = kind_of(changed(root, a.base))
+        print('kind %s' % kind)
+        facts['kind'] = kind
+        if kind == 'catalog':
+            print('this pull request changes the catalog\'s own files and no app: the app checks do not run')
+            return done(a, facts)
+        print('id %s' % app_id)
+        facts['id'] = app_id
+    path = a.entry or os.path.join(root, 'apps', app_id, 'app.txt')
+
+    published = catalog.read_list(a.published) if a.published else None
+    built = catalog.read_built(a.built) if a.built else {}
+    before = None            # the entry as the base has it
+    own = False              # the entry is the catalog's own file, on main
+    if a.base:
+        rc, text = git(root, 'show', '%s:apps/%s/app.txt' % (a.base, app_id))
+        if rc == 0:
+            tmp = os.path.join(os.environ.get('TMPDIR', '/tmp'), 'entry-check.%d' % os.getpid())
+            with open(tmp, 'w') as f:
+                f.write(text)
+            try:
+                before = catalog.read_entry(tmp)
+            finally:
+                os.remove(tmp)
+    elif a.entry:
+        # With no pull request to compare: the entry the catalog has for
+        # this id, when the one being checked is another file. The
+        # catalog's own entry is taken as it stands, its board line too.
+        there = os.path.join(root, 'apps', os.path.basename(os.path.dirname(os.path.abspath(a.entry))), 'app.txt')
+        if os.path.isfile(there):
+            if os.path.samefile(there, a.entry):
+                own = True
+            else:
+                before = catalog.read_entry(there)
+
+    if kind == 'leave':
+        if before is None:
+            raise Refused('apps/%s/app.txt was not in the catalog' % app_id)
+        print('%s leaves: once this merges it is no longer offered, and copies on handhelds keep working' % app_id)
+        return done(a, facts)
+
+    entry = catalog.read_entry(path)
+    app_id = entry['id']
+    facts['id'] = app_id
+    folder = os.path.basename(os.path.dirname(os.path.abspath(path)))
+    if folder != app_id:
+        raise Refused('%s: its id is "%s", and its folder is %s: they are one name' % (path, app_id, folder))
+    if a.firmware:
+        known = os.path.join(a.firmware, 'sdk', 'facts')
+        for word in entry['tested']:
+            if not os.path.isfile(os.path.join(known, word + '.txt')):
+                have = sorted(n[:-4] for n in os.listdir(known) if n.endswith('.txt'))
+                raise Refused('%s: tested names "%s", which is no handheld the SDK knows (%s)'
+                              % (path, word, ' '.join(have)))
+
+    # Whose the id is
+    record = published.apps.get(app_id) if published else None
+    if before is not None:
+        if not catalog.same_source(before['source'], entry['source']):
+            raise Refused('%s: %s is built from %s, and this names %s: an app moves to another repository by '
+                          'a maintainer\'s hand, on its Board item' % (path, app_id, before['source'],
+                                                                      entry['source']))
+        if before.get('board') != entry.get('board'):
+            raise Refused('%s: the board line is the ZyperOS Board\'s to write' % path)
+        facts['new-app'] = 'no'
+    else:
+        if 'board' in entry and not own:
+            raise Refused('%s: the board line is the ZyperOS Board\'s to write, when the app\'s item is made'
+                          % path)
+        if app_id in catalog.read_left(os.path.join(root, 'left.txt')):
+            raise Refused('%s: %s left the store (left.txt): it comes back by a maintainer\'s yes on the Board, '
+                          'which takes its line out first' % (path, app_id))
+        if record is not None and not catalog.same_source(record.get('source', ''), entry['source']):
+            raise Refused('%s: the id %s is taken: the store offers it from %s' % (path, app_id,
+                                                                                   record.get('source', '?')))
+        facts['new-app'] = 'no' if record is not None else 'yes'
+        if published and (app_id in published.left or (app_id in published.stops and record is None)):
+            # No entry and no record, and the store knew the id: whether this
+            # is the same app coming back is for a maintainer to say
+            facts['returning'] = 'yes'
+            print('note: the store had an app named %s before: a maintainer says whether this is its return' % app_id)
+    was_allowed = before['allow'] if before else []
+    new_allows = [w for w in entry['allow'] if w not in was_allowed]
+    if new_allows:
+        facts['allow-new'] = ' '.join(new_allows)
+
+    was = built.get(app_id)
+    if record is not None:
+        facts['published-build'] = str(record['build'])
+        facts['published-version'] = record['version']
+    if was:
+        facts['published-commit'] = was['commit']
+    same_commit = bool(was) and was['commit'] == entry['commit']
+    facts['commit-published'] = 'yes' if same_commit else 'no'
+
+    if a.manifest:
+        m = catalog.read_manifest(a.manifest)
+        if m['id'] != app_id:
+            raise Refused('the source\'s zyper.manifest is %s\'s, and the entry is %s\'s' % (m['id'], app_id))
+        if not catalog.same_source(m['source'], entry['source']):
+            raise Refused('the manifest\'s source is %s, and the entry builds from %s: the store would show '
+                          'another repository than the one it was built from' % (m['source'], entry['source']))
+        build = int(m['build'])
+        floor = record['build'] if record is not None else 0
+        if same_commit and record is not None:
+            if build != floor:
+                raise Refused('the commit is the published one, and its manifest says build %d where the store '
+                              'has %d' % (build, floor))
+        else:
+            if published and app_id in published.stops:
+                floor = max(floor, published.stops[app_id][0])
+            stops = catalog.read_stops(os.path.join(root, 'stops.txt'))
+            if app_id in stops:
+                floor = max(floor, stops[app_id][0])
+            if build <= floor:
+                raise Refused('build %d is not higher than %d, the last one the store had: raise `build` in '
+                              'zyper.manifest with every version' % (build, floor))
+        facts['build'] = str(build)
+        print('build: OK (%d%s)' % (build, ', the store has %d' % floor if floor else ', the first'))
+
+    print('entry: OK (%s from %s at %s, %s)' % (app_id, entry['source'], entry['tag'],
+                                               'an update' if facts['new-app'] == 'no' else 'a new app'))
+    return done(a, facts)
+
+
+def done(a, facts):
+    if a.facts:
+        with open(a.facts, 'w') as f:
+            for key in sorted(facts):
+                f.write('%s %s\n' % (key, facts[key]))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Refused as why:
+        sys.stderr.write('entry-check: %s\n' % why)
+        sys.exit(1)

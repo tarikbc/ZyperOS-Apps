@@ -1,0 +1,253 @@
+#!/bin/sh
+# SPDX-License-Identifier: CC0-1.0
+# build-app: an app's pack, from its source, the way the catalog builds it.
+#
+#     tools/build-app [--out DIR] [--root DIR] [--published LIST] [--built FILE] apps/<id>/app.txt
+#
+# 1. The source. The tag is asked of the repository and must point at the
+#    entry's commit; then that one commit is fetched, over https and nothing
+#    else, with no credential and no hook. This, and the SDK's image the
+#    first time it is used, is all that comes over the network.
+# 2. The build, in the SDK's container (sdk-image.txt names it by its
+#    digest), which has no network: `zyper check --strict`, `zyper pack`,
+#    then `zyper check --strict` on the pack itself. The container gets a
+#    copy of the source and nothing else of this computer.
+# 3. The same again, from a second copy. The two packs must be the same
+#    bytes: anyone who builds this commit gets this pack, and its SHA-256 is
+#    the one the store's list will carry.
+# 4. The build number against the published list (tools/entry-check).
+#
+# What it leaves in DIR/<id> (out/<id> unless said), for the tools after it:
+#
+#     <id>-<build>.zyper       the pack
+#     pack.txt                 its id, build, size, sha256, the commit and
+#                              the image, "key value" a line
+#     zyper.manifest icon.png shots/ about.txt news.txt
+#                              as the pack has them
+#     device/                  the programs it was packed from (tools/lint-app)
+#     src/                     the source it was built from (lint-app, shots)
+#     check.txt                what zyper said
+#
+# --root names the catalog whose stops.txt, left.txt and sdk-image.txt are
+# read, this one unless said. It needs git, docker and python3.
+# CATALOG_SDK_IMAGE names another image to build in, for a computer that has
+# one of its own, and CATALOG_SDK_DOCKER_ARGS goes to its `docker run` (a
+# volume with a compiler): a pack built that way is for trying, and its hash
+# is not the catalog's.
+set -eu
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/.." && pwd)
+LIB=$HERE/lib/catalog.py
+
+die() {
+	echo "build-app: $*" >&2
+	exit 1
+}
+
+OUT=$ROOT/out
+PUBLISHED=
+BUILT=
+LOCAL=
+STRICT=--strict
+ENTRY=
+while [ $# -gt 0 ]; do
+	case $1 in
+	--out) OUT=$2; shift ;;
+	--root) ROOT=$(cd "$2" && pwd); shift ;;
+	--published) PUBLISHED=$2; shift ;;
+	--built) BUILT=$2; shift ;;
+	# For tools/selftest alone: a repository on this computer in place of
+	# the entry's source, and zyper's warnings left as warnings. Neither is
+	# a way into the catalog.
+	--local-source) LOCAL=$2; shift ;;
+	--warnings) STRICT= ;;
+	-h | --help)
+		awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "$0"
+		exit 0
+		;;
+	-*) die "no option $1" ;;
+	*)
+		[ -z "$ENTRY" ] || die "one entry at a time"
+		ENTRY=$1
+		;;
+	esac
+	shift
+done
+[ -n "$ENTRY" ] || die "which entry? tools/build-app apps/<id>/app.txt"
+if [ -n "$LOCAL" ] || [ -z "$STRICT" ]; then
+	[ "${CATALOG_SELFTEST:-}" = 1 ] || die "--local-source and --warnings are the selftest's"
+fi
+command -v python3 > /dev/null 2>&1 || die "python3 is not here"
+command -v docker > /dev/null 2>&1 || die "docker is not here: the build runs in the SDK's container"
+
+field() { python3 "$LIB" field "$ENTRY" "$1"; }
+
+# The entry itself first: nothing is fetched for one that breaks a rule
+set -- --root "$ROOT"
+[ -z "$PUBLISHED" ] || set -- "$@" --published "$PUBLISHED"
+[ -z "$BUILT" ] || set -- "$@" --built "$BUILT"
+python3 "$HERE/entry-check" "$@" "$ENTRY" > /dev/null || exit 1
+ID=$(field id)
+SOURCE=$(field source)
+TAG=$(field tag)
+COMMIT=$(field commit)
+SUBDIR=$(field subdir)
+
+# The image, by its digest
+IMAGE=${CATALOG_SDK_IMAGE:-}
+if [ -z "$IMAGE" ]; then
+	IMAGE=$(sed -n 's/^image //p' "$ROOT/sdk-image.txt" | sed -n 1p)
+	case $IMAGE in
+	*@sha256:0000000000000000000000000000000000000000000000000000000000000000 | '')
+		die "sdk-image.txt names no image yet (its digest is the placeholder): the SDK's image is built by .github/workflows/sdk-image.yml. To try a build on a computer with a compiler for the handhelds, name an image of your own in CATALOG_SDK_IMAGE"
+		;;
+	*@sha256:????????????????????????????????????????????????????????????????) ;;
+	*) die "sdk-image.txt: the image is named by its digest (name@sha256:...), and this is \"$IMAGE\"" ;;
+	esac
+fi
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/build-app.XXXXXX")
+trap 'chmod -R u+w "$WORK" 2> /dev/null; rm -rf "$WORK"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# ---- 1. the source ----
+
+case $COMMIT in
+0000000000000000000000000000000000000000) die "$ENTRY: its commit is still the placeholder" ;;
+esac
+command -v git > /dev/null 2>&1 || die "git is not here"
+FROM=$SOURCE
+ALLOW=https
+if [ -n "$LOCAL" ]; then
+	[ -d "$LOCAL" ] || die "no folder $LOCAL"
+	FROM=file://$(cd "$LOCAL" && pwd)
+	ALLOW='file'
+fi
+# https alone, no credential, nobody's configuration, no prompt, no filter
+# (LFS), no hook
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+	GIT_LFS_SKIP_SMUDGE=1 GIT_ASKPASS=true
+export GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM GIT_TERMINAL_PROMPT GIT_LFS_SKIP_SMUDGE GIT_ASKPASS
+g() { git -c protocol.allow=never -c "protocol.$ALLOW.allow=always" -c credential.helper= -c core.hooksPath=/dev/null "$@"; }
+refs=$(g ls-remote "$FROM" "refs/tags/$TAG" "refs/tags/$TAG^{}") ||
+	die "$FROM does not answer: is it public?"
+# A tag with a message is an object of its own: what it points at is its ^{} line
+at=$(printf '%s\n' "$refs" | awk -v t="refs/tags/$TAG" '$2 == t "^{}" { peeled = $1 } $2 == t { plain = $1 }
+	END { print (peeled != "" ? peeled : plain) }')
+[ -n "$at" ] || die "$FROM has no tag $TAG"
+[ "$at" = "$COMMIT" ] || die "the tag $TAG points at $at, and the entry's commit is $COMMIT"
+git init -q --template= "$WORK/repo" 2> /dev/null || git init -q "$WORK/repo"
+g -C "$WORK/repo" fetch -q --depth 1 --no-tags --no-recurse-submodules "$FROM" "$COMMIT" ||
+	die "the commit $COMMIT could not be fetched from $FROM"
+[ "$(git -C "$WORK/repo" rev-parse FETCH_HEAD)" = "$COMMIT" ] || die "what came is not the commit $COMMIT"
+g -C "$WORK/repo" checkout -q --detach FETCH_HEAD
+# The folder is inside the repository, by no link
+python3 - "$WORK/repo" "$SUBDIR" << 'EOF' || die "subdir $SUBDIR is no folder of the repository at that commit"
+import os, sys
+root = os.path.realpath(sys.argv[1])
+want = os.path.normpath(os.path.join(root, sys.argv[2]))
+sys.exit(0 if os.path.isdir(want) and os.path.realpath(want) == want and (want + os.sep).startswith(root + os.sep) else 1)
+EOF
+cp -RP "$WORK/repo/$SUBDIR" "$WORK/src"
+rm -rf "$WORK/src/.git" "$WORK/repo"
+if [ -n "$LOCAL" ]; then
+	echo "source: the repository in $LOCAL at $TAG ($COMMIT), in place of $SOURCE (selftest)"
+else
+	echo "source: $SOURCE at $TAG ($COMMIT)"
+fi
+[ -f "$WORK/src/zyper.manifest" ] || die "the source has no zyper.manifest in $SUBDIR"
+# A pack is built from source alone: zyper packs a build/device it finds
+# when it looks newer than the source, so one that came with the source
+# would be packed as it is
+[ ! -e "$WORK/src/build" ] || die "the source has a build folder: a pack is built from source, and build/ is zyper's own to make"
+
+# ---- 2 and 3. the build, twice ----
+
+# The image, here before anything runs in it: a container with no network
+# downloads nothing
+docker image inspect "$IMAGE" > /dev/null 2>&1 || docker pull -q "$IMAGE" > /dev/null ||
+	die "the SDK's image $IMAGE is not here and could not be pulled"
+
+# What runs in the container: the SDK is at /opt/zyperos/sdk there, the app
+# at /app. Its lines are zyper's own.
+INSIDE='set -eu
+Z=/opt/zyperos/sdk/bin/zyper
+sh "$Z" check '$STRICT' /app
+sh "$Z" pack /app
+sh "$Z" check '$STRICT' /app/build/*.zyper'
+
+build_once() {
+	cp -RP "$WORK/src" "$WORK/b$1"
+	# No network, no right, nothing of this computer but the copy. /tmp is
+	# where zyper lays the pack out, and where it builds what it needs
+	# shellcheck disable=SC2086 # CATALOG_SDK_DOCKER_ARGS: options, a word each
+	docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+		--user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:rw,exec,nosuid,size=2g \
+		-e HOME=/tmp -e SOURCE_DATE_EPOCH=0 -e ZYPER_SDK_BUILD=/tmp/zyper-sdk -e LC_ALL=C \
+		-v "$WORK/b$1:/app" ${CATALOG_SDK_DOCKER_ARGS:-} \
+		"$IMAGE" sh -c "$INSIDE" > "$WORK/log$1" 2>&1 || {
+		cat "$WORK/log$1" >&2
+		die "$ID does not build (the lines above are zyper's)"
+	}
+	set -- "$WORK/b$1"/build/*.zyper
+	[ $# -eq 1 ] && [ -f "$1" ] || die "the build left no pack"
+}
+
+build_once 1
+build_once 2
+BUILD=$(python3 "$LIB" manifest "$WORK/src/zyper.manifest" build)
+PACK=$ID-$BUILD.zyper
+[ -f "$WORK/b1/build/$PACK" ] && [ -f "$WORK/b2/build/$PACK" ] ||
+	die "the build left no $PACK: is the manifest's id \"$ID\"?"
+sum() { python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+SUM1=$(sum "$WORK/b1/build/$PACK")
+SUM2=$(sum "$WORK/b2/build/$PACK")
+if ! cmp -s "$WORK/b1/build/$PACK" "$WORK/b2/build/$PACK"; then
+	die "two builds of the same commit made two packs ($SUM1 and $SUM2): something in the build takes the time, a path or an order from the machine. A pack must be the same bytes for whoever builds it"
+fi
+SIZE=$(wc -c < "$WORK/b1/build/$PACK" | tr -d ' ')
+echo "build: the same bytes twice ($SIZE bytes, sha256 $SUM1)"
+
+# ---- what the next tools read ----
+
+D=$OUT/$ID
+rm -rf "$D"
+mkdir -p "$D/device"
+cp "$WORK/b1/build/$PACK" "$D/$PACK"
+cp "$WORK/log1" "$D/check.txt"
+cp -RP "$WORK/src" "$D/src"
+for f in zyper.manifest icon.png about.txt news.txt shots; do
+	[ ! -e "$WORK/src/$f" ] || cp -RP "$WORK/src/$f" "$D/$f"
+done
+for f in bin lib; do
+	[ ! -d "$WORK/b1/build/device/$f" ] || cp -RP "$WORK/b1/build/device/$f" "$D/device/$f"
+done
+# Its bytes on the card: the pack, and what the handheld copies out beside
+# it at install (zyapp extract: the manifest, the icon and the two texts)
+ON_CARD=$SIZE
+for f in zyper.manifest icon.png about.txt news.txt; do
+	[ ! -f "$D/$f" ] || ON_CARD=$((ON_CARD + $(wc -c < "$D/$f" | tr -d ' ')))
+done
+{
+	echo "id $ID"
+	echo "build $BUILD"
+	echo "file $PACK"
+	echo "size $SIZE"
+	echo "on-card $ON_CARD"
+	echo "sha256 $SUM1"
+	echo "twice same"
+	echo "commit $COMMIT"
+	echo "image $IMAGE"
+	[ -z "$LOCAL" ] || echo "source local"
+	[ -n "$STRICT" ] || echo "strict no"
+} > "$D/pack.txt"
+
+# ---- 4. the build number ----
+
+set -- --root "$ROOT" --manifest "$D/zyper.manifest" --facts "$D/entry.txt"
+[ -z "$PUBLISHED" ] || set -- "$@" --published "$PUBLISHED"
+[ -z "$BUILT" ] || set -- "$@" --built "$BUILT"
+python3 "$HERE/entry-check" "$@" "$ENTRY" || exit 1
+echo "built $D/$PACK"

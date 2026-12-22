@@ -1,0 +1,20 @@
+# The container every app is built in, and the ZyperOS it is made from.
+#
+# image     The SDK's image, by its digest, never by a tag: the same digest
+#           is the same compiler and the same libraries for everyone who
+#           builds an app. It is built from sdk/Dockerfile by
+#           .github/workflows/sdk-image.yml, which prints its digest; a pull
+#           request then writes that digest here. The digest below is a
+#           PLACEHOLDER: no image has been built yet, and tools/build-app
+#           refuses to build until one has.
+# firmware  The commit of https://github.com/tarikbc/ZyperOS the image's SDK
+#           is taken from, and the one the workflows check out for the
+#           firmware's own tools (zyper, catalog-key.sh, appcat-check). Also
+#           a PLACEHOLDER, until the SDK is on the firmware's main.
+# base      The Debian image the SDK's image starts from, by its digest. A
+#           PLACEHOLDER too: sdk-image.yml refuses to build on it.
+#
+# A new SDK is three new lines here, by pull request, like any other change.
+image ghcr.io/tarikbc/zyperos-apps-sdk@sha256:0000000000000000000000000000000000000000000000000000000000000000
+firmware 0000000000000000000000000000000000000000
+base debian@sha256:0000000000000000000000000000000000000000000000000000000000000000
