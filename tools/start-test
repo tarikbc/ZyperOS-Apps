@@ -1,0 +1,238 @@
+#!/bin/sh
+# SPDX-License-Identifier: CC0-1.0
+# start-test: the pack started in its box, in a release's QEMU image.
+#
+#     tools/start-test [--image DIR] [--keep] BUILT_DIR
+#     tools/start-test --skip REASON BUILT_DIR
+#
+# BUILT_DIR is what tools/build-app left for the app (out/<id>). The image
+# is a ZyperOS release's QEMU image (docs/qemu.md in the ZyperOS repository;
+# `tools/qemu-run.sh fetch` there gets the latest), started with no window
+# by that repository's tools/qemu-run.sh, found through $ZYPEROS_FIRMWARE.
+#
+# What it holds the app to (docs/apps.md, "What the robot checks", Start):
+#
+#     picture   a first picture within 20 s of its start: the screen, as
+#               QEMU shows it, is no longer what it was before the start
+#     pause     it has a handler for the pause signal (SIGUSR1), it is alive
+#               100 ms after one, and it lets itself be stopped
+#     resume    after SIGCONT it runs again
+#     quit      it has left within 2 s of SIGTERM
+#     memory    the most it held (its processes' VmHWM, added up) is under
+#               its manifest's `memory` line, 256 MB with none
+#
+# The app is put on the VM's card as `zyper push` puts it (Apps/<id>/app.zyper,
+# its manifest and icon copied out by `zyapp extract`, everything it asks for
+# in `allowed`) and started as launch.sh's run_app starts it, with the
+# launcher stopped: `zyapp start`, which mounts the pack and becomes zyrun,
+# which builds the box and becomes the app. So the box is the handheld's own.
+#
+# What this needs of the image, and no released one has yet: zyapp and zyrun
+# in /usr/lib/zyperos, and a kernel that mounts a pack (a loop device,
+# squashfs with xz, the system call filter). On an image without them it
+# says so in one line, writes `result skipped` and ends with 0: a start that
+# was not tried is not a start that passed, and the report says "skipped".
+#
+# It writes BUILT_DIR/start.txt, "key value" a line: result (passed, failed
+# or skipped), why, and what it measured. It ends with 1 when the app fails.
+# --keep leaves the VM running, to look at it.
+#
+# --skip writes `result skipped` with REASON and starts nothing: for a place
+# that cannot run the VM at all, so that the report says the start was not
+# tried and why, where no start.txt would read as a check that never ran.
+set -eu
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+LIB=$HERE/lib/catalog.py
+FIRST_PICTURE=20   # seconds
+QUIT=2             # seconds
+MEMORY=256         # MB, for a manifest with no memory line
+ZY=/usr/lib/zyperos
+CARD=/mnt/SDCARD
+
+die() {
+	echo "start-test: $*" >&2
+	exit 1
+}
+
+IMAGE=
+KEEP=
+SKIP=
+BUILT=
+while [ $# -gt 0 ]; do
+	case $1 in
+	--image) IMAGE=$2; shift ;;
+	--keep) KEEP=1 ;;
+	--skip) SKIP=$2; shift ;;
+	-h | --help)
+		awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "$0"
+		exit 0
+		;;
+	-*) die "no option $1" ;;
+	*) BUILT=$1 ;;
+	esac
+	shift
+done
+[ -n "$BUILT" ] && [ -f "$BUILT/pack.txt" ] || die "which app? tools/start-test out/<id> (tools/build-app leaves it)"
+BUILT=$(cd "$BUILT" && pwd)
+ID=$(python3 "$LIB" fact "$BUILT/pack.txt" id)
+PACK=$BUILT/$(python3 "$LIB" fact "$BUILT/pack.txt" file)
+[ -f "$PACK" ] || die "no pack at $PACK"
+LIMIT=$(sed -n 's/^memory //p' "$BUILT/zyper.manifest" | sed -n 1p)
+LIMIT=${LIMIT:-$MEMORY}
+ALLOWED=$({
+	sed -n 's/^asks \([a-z]*\).*/\1/p' "$BUILT/zyper.manifest"
+	sed -n 's/^folder .*/folder/p' "$BUILT/zyper.manifest"
+} | tr '\n' ' ')
+
+if [ -n "$SKIP" ]; then
+	printf 'result skipped\nwhy %s\n' "$SKIP" > "$BUILT/start.txt"
+	echo "start: skipped: $SKIP"
+	exit 0
+fi
+
+RUN=${CATALOG_QEMU_RUN:-${ZYPEROS_FIRMWARE:+$ZYPEROS_FIRMWARE/tools/qemu-run.sh}}
+[ -n "$RUN" ] && [ -f "$RUN" ] || die "no tools/qemu-run.sh: set ZYPEROS_FIRMWARE to a ZyperOS checkout"
+VM=catalog-$ID-$$
+vm() {
+	cmd=$1
+	shift
+	sh "$RUN" "$cmd" -n "$VM" "$@"
+}
+
+OUT=$BUILT/start.txt
+: > "$OUT"
+say() { echo "$1 $2" >> "$OUT"; }
+ended=
+finish() {
+	# result, why
+	[ -z "$ended" ] || return 0
+	ended=1
+	say result "$1"
+	say why "$2"
+	echo "start: $1: $2"
+}
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/start-test.XXXXXX")
+cleanup() {
+	[ -n "$KEEP" ] || vm kill > /dev/null 2>&1 || true
+	rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+set -- --fresh --no-test-rom
+[ -z "$IMAGE" ] || set -- "$@" --image "$IMAGE"
+vm start "$@" > "$WORK/start.log" 2>&1 || {
+	cat "$WORK/start.log" >&2
+	die "the VM did not start (the lines above are qemu-run.sh's)"
+}
+
+# An image from before apps: nothing to start one with
+if ! vm ssh "[ -x $ZY/zyapp ] && [ -x $ZY/zyrun ]" 2> /dev/null; then
+	version=$(vm ssh "cat /etc/zyperos-version 2> /dev/null || sed -n 's/^VERSION_ID=//p' /etc/os-release" 2> /dev/null | sed -n 1p)
+	finish skipped "this QEMU image${version:+ (ZyperOS $version)} has no $ZY/zyapp, so no app starts in it; the start is tried from the first release whose image has it"
+	exit 0
+fi
+
+# The pack onto the card, as zyper push puts it
+vm ssh "mkdir -p $CARD/Apps/$ID && cat > $CARD/Apps/$ID/app.zyper" < "$PACK" ||
+	die "the pack did not reach the VM's card"
+if ! vm ssh "$ZY/zyapp extract $CARD/Apps/$ID/app.zyper $CARD/Apps/$ID" > "$WORK/extract.log" 2>&1; then
+	why=$(sed -n '$p' "$WORK/extract.log")
+	case $why in
+	*loop* | *squashfs* | *"No such device"* | *"not supported"*)
+		finish skipped "this QEMU image's kernel does not mount a pack ($why); the start is tried from the first release whose image does"
+		exit 0
+		;;
+	esac
+	finish failed "zyapp refused the pack: $why"
+	exit 1
+fi
+vm ssh ": > $CARD/Apps/$ID/allowed; for w in $ALLOWED; do echo \$w >> $CARD/Apps/$ID/allowed; done"
+
+# The launcher off the screen, as it steps aside for a port; then the screen
+# as it is with nothing on it
+vm ssh "/etc/init.d/zyperos stop" > /dev/null 2>&1 || die "the launcher did not stop"
+vm dump "$WORK/before.png" > /dev/null
+
+# Started as run_app starts it: a session of its own, SDL's 2D renderer on
+# GLES2, zyapp becoming zyrun becoming the app, so the pid is the app's
+vm ssh "SDL_RENDER_DRIVER=opengles2 setsid $ZY/zyapp start $CARD/Apps $ID $CARD > /tmp/app.out 2>&1 & echo \$! > /tmp/app.pid"
+alive() { vm ssh 'kill -0 $(cat /tmp/app.pid)' 2> /dev/null; }
+state() { vm ssh 'sed -n "s/^State:[[:space:]]*\([A-Za-z]\).*/\1/p" /proc/$(cat /tmp/app.pid)/status' 2> /dev/null; }
+output() { vm ssh 'tail -n 3 /tmp/app.out' 2> /dev/null | tr '\n' ' '; }
+
+# 1. A first picture
+t=0
+seen=
+while [ "$t" -lt $((FIRST_PICTURE * 2)) ]; do
+	alive || break
+	vm dump "$WORK/now.png" > /dev/null
+	if ! cmp -s "$WORK/before.png" "$WORK/now.png"; then
+		seen=$t
+		break
+	fi
+	sleep 0.5
+	t=$((t + 1))
+done
+if [ -z "$seen" ]; then
+	if alive; then
+		finish failed "no picture within $FIRST_PICTURE s of its start"
+	else
+		finish failed "it ended before it drew: $(output)"
+	fi
+	vm ssh 'kill -KILL $(cat /tmp/app.pid)' 2> /dev/null || true
+	exit 1
+fi
+say picture "$((seen / 2)).$((seen % 2 * 5)) s"
+
+# 2. Pause: the signal's handler, then the 100 ms the system gives it, then
+# the stop the system sends
+caught=$(vm ssh 'sed -n "s/^SigCgt:[[:space:]]*//p" /proc/$(cat /tmp/app.pid)/status')
+# SIGUSR1 is signal 10: bit 9 of the mask
+if [ $(($(printf '%d' "0x${caught:-0}") >> 9 & 1)) -ne 1 ]; then
+	finish failed "it has no handler for the pause signal (SIGUSR1): the SDK's zy_open sets one"
+	vm ssh 'kill -KILL $(cat /tmp/app.pid)' 2> /dev/null || true
+	exit 1
+fi
+vm ssh 'p=$(cat /tmp/app.pid); kill -USR1 $p; sleep 0.1; kill -0 $p || exit 1; kill -STOP -$p 2> /dev/null || kill -STOP $p' || {
+	finish failed "it ended at the pause signal: $(output)"
+	exit 1
+}
+[ "$(state)" = T ] || {
+	finish failed "it was not stopped after the pause"
+	exit 1
+}
+say pause answered
+
+# 3. Resume
+vm ssh 'p=$(cat /tmp/app.pid); kill -CONT -$p 2> /dev/null || kill -CONT $p; sleep 1; kill -0 $p' || {
+	finish failed "it ended at resume: $(output)"
+	exit 1
+}
+case $(state) in
+R | S | D) say resume answered ;;
+*)
+	finish failed "it did not run again after resume"
+	exit 1
+	;;
+esac
+
+# 4. Memory: the most its processes held, before it is told to leave. A
+# process in a box is one whose root has the pack's manifest at /app.
+kb=$(vm ssh 'n=0; for p in /proc/[0-9]*; do [ -e $p/root/app/zyper.manifest ] || continue; k=$(sed -n "s/^VmHWM:[[:space:]]*\([0-9]*\).*/\1/p" $p/status); n=$((n + ${k:-0})); done; echo $n')
+say memory "$((kb / 1024)) MB of $LIMIT"
+
+# 5. Quit
+left=$(vm ssh 'p=$(cat /tmp/app.pid); kill -TERM $p; n=0; while kill -0 $p 2> /dev/null && [ $n -lt '"$((QUIT * 10))"' ]; do sleep 0.1; n=$((n + 1)); done; kill -0 $p 2> /dev/null && { kill -KILL $p; echo late; } || echo $n')
+if [ "$left" = late ]; then
+	finish failed "it had not left $QUIT s after it was told to quit"
+	exit 1
+fi
+say quit "$((left / 10)).$((left % 10)) s"
+if [ "$kb" -gt $((LIMIT * 1024)) ]; then
+	finish failed "it held $((kb / 1024)) MB, and its manifest's line is $LIMIT MB"
+	exit 1
+fi
+finish passed "a picture in $((seen / 2)).$((seen % 2 * 5)) s, pause and resume answered, quit in $((left / 10)).$((left % 10)) s, $((kb / 1024)) MB of $LIMIT"

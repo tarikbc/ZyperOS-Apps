@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: CC0-1.0
+"""report: what the checks found of one app, for people and for the Board.
+
+    tools/report [--published LIST] [--built FILE] [--root DIR] apps/<id>/app.txt BUILT_DIR
+
+BUILT_DIR is what the tools before this left for the app (out/<id>):
+build-app's pack.txt, entry.txt and check.txt, lint-app's lint.txt,
+start-test's start.txt, shots' shapes.txt. A file that is not there is a
+check that did not run, and the report says so: it never counts as passed.
+
+It writes two files there, the same facts twice:
+
+    report.md     for the pull request: the size, the API level, what the
+                  app asks for with what is new against the published
+                  version marked, the pictures, the lint's findings, the
+                  start, and the source's changes since the published commit
+    report.json   for the ZyperOS Board, which reads it and never the words
+                  of report.md. Its keys are below.
+
+report.json:
+
+    report     1: this format
+    id, name, by, kind, what, line, version, build, api, runtime, license
+               the manifest's
+    source     repository, tag, commit, subdir (the entry's), and compare:
+               the address of the changes since the published commit, where
+               the host has such a page, else null
+    published  build, version and commit of the version the store has, or
+               null for a new app
+    pack       file, size, on_card, sha256, twice ("same": two builds made
+               the same bytes), image (the container's digest)
+    asks       a list of what, reason and new (true when the published
+               version did not ask for it)
+    folder     name and new, or null
+    memory     its manifest's line in MB, or null
+    tested     the handhelds the entry names
+    checks     entry, build, lint, start, pictures: each passed, failed,
+               skipped or missing
+    lint       the findings: level (refused or note), rule, where, what
+    start      what start-test measured, as it wrote it
+    pictures   shape, handheld, file, width, height, sha256, and flat (true
+               for a picture of one color); file null where none came
+    flags      what a maintainer is asked to look at, by the catalog's rules:
+               new-app, first-internet, new-permission, process-start,
+               returning-id, start-skipped, built-for-trying
+    passed     true when no check failed or is missing; a skipped start
+               does not fail it, and is in flags
+
+It ends with 0 when the report was written, whatever it says: the job after
+it reads `passed`.
+"""
+import argparse
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+import catalog  # noqa: E402
+from catalog import Refused  # noqa: E402
+
+COMPARE = {
+    'github.com': '%s/compare/%s...%s',
+    'codeberg.org': '%s/compare/%s...%s',
+    'gitlab.com': '%s/-/compare/%s...%s',
+}
+
+
+def compare_link(source, old, new):
+    host = source[8:].split('/')[0].lower()
+    form = COMPARE.get(host)
+    base = source.rstrip('/')
+    if base.endswith('.git'):
+        base = base[:-4]
+    return form % (base, old, new) if form and old and old != new else None
+
+
+def kb(n):
+    return '%d bytes (%.1f MB)' % (n, n / 1e6) if n >= 100000 else '%d bytes (%.1f KB)' % (n, n / 1e3)
+
+
+def cell(text):
+    """A maker's words inside a table: no line of its own, no cell's end."""
+    return str(text).replace('|', '\\|').replace('\n', ' ').replace('<', '&lt;')
+
+
+def not_built(entry, d):
+    """The report of an app whose build did not pass: there is no pack to
+    say anything of. build.log, where the job kept build-app's lines, has
+    why."""
+    os.makedirs(d, exist_ok=True)
+    log = [ln for ln in catalog.lines_of(os.path.join(d, 'build.log')) if ln][-30:] \
+        if os.path.isfile(os.path.join(d, 'build.log')) else []
+    report = {'report': 1, 'id': entry['id'],
+              'source': {'repository': entry['source'], 'tag': entry['tag'], 'commit': entry['commit'],
+                         'subdir': entry['subdir'], 'compare': None},
+              'checks': {'entry': 'passed', 'build': 'failed', 'lint': 'missing', 'start': 'missing',
+                         'pictures': 'missing'},
+              'log': log, 'flags': [], 'passed': False}
+    with open(os.path.join(d, 'report.json'), 'w') as f:
+        json.dump(report, f, indent=1, sort_keys=True, ensure_ascii=False)
+        f.write('\n')
+    o = ['## %s' % entry['id'], '', '**The build did not pass**, so nothing else was checked.', '',
+         'From %s at `%s` (`%s`), folder `%s`.' % (entry['source'], entry['tag'], entry['commit'], entry['subdir'])]
+    if log:
+        o += ['', '```'] + [ln.replace('```', "'''") for ln in log] + ['```']
+    o += ['', '`zyper check --strict` and `zyper pack` say the same on your computer.']
+    with open(os.path.join(d, 'report.md'), 'w') as f:
+        f.write('\n'.join(o) + '\n')
+    print('report: %s: the build did not pass' % entry['id'])
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument('entry', nargs='?')
+    ap.add_argument('dir', nargs='?')
+    ap.add_argument('--published')
+    ap.add_argument('--built')
+    ap.add_argument('--root')
+    ap.add_argument('-h', '--help', action='store_true')
+    a = ap.parse_args()
+    if a.help or not a.dir:
+        sys.stdout.write(__doc__)
+        return 0 if a.help else 2
+    d = a.dir
+    entry = catalog.read_entry(a.entry)
+    if not os.path.isfile(os.path.join(d, 'pack.txt')):
+        return not_built(entry, d)
+    m = catalog.read_manifest(os.path.join(d, 'zyper.manifest'))
+    pack = catalog.read_facts(os.path.join(d, 'pack.txt'))
+    facts = catalog.read_facts(os.path.join(d, 'entry.txt'))
+    published = catalog.read_list(a.published) if a.published else None
+    built = catalog.read_built(a.built) if a.built else {}
+    record = published.apps.get(entry['id']) if published else None
+    was = built.get(entry['id'])
+
+    # What it asks for, against the published version
+    old_asks = set()
+    old_folder = None
+    if record:
+        for line in record['lines']:
+            if line.startswith('asks '):
+                old_asks.add(line.split(' ')[1])
+        old_folder = record.get('folder')
+    asks = [{'what': what, 'reason': reason, 'new': what not in old_asks} for what, reason in m['asks']]
+    folder = {'name': m['folder'], 'new': m['folder'] != old_folder} if 'folder' in m else None
+
+    # Each check, from the file its tool left
+    checks = {}
+    checks['entry'] = 'passed' if facts else 'missing'
+    checks['build'] = 'passed' if pack.get('twice') == 'same' and pack.get('sha256') else 'missing'
+    lint = []
+    lint_path = os.path.join(d, 'lint.txt')
+    if os.path.isfile(lint_path):
+        for line in catalog.lines_of(lint_path):
+            words = line.split(': ', 3)
+            if len(words) == 4 and words[0] in ('refused', 'note'):
+                lint.append({'level': words[0], 'rule': words[1], 'where': words[2], 'what': words[3]})
+        checks['lint'] = 'failed' if any(f['level'] == 'refused' for f in lint) else 'passed'
+    else:
+        checks['lint'] = 'missing'
+    start = catalog.read_facts(os.path.join(d, 'start.txt'))
+    checks['start'] = start.get('result', 'missing') if start else 'missing'
+    if checks['start'] not in ('passed', 'failed', 'skipped'):
+        checks['start'] = 'missing'
+    pictures = []
+    shapes_path = os.path.join(d, 'shapes.txt')
+    if os.path.isfile(shapes_path):
+        for line in catalog.lines_of(shapes_path):
+            words = line.split(' ')
+            if len(words) == 7 and words[2] != 'none':
+                pictures.append({'shape': words[0].replace('x', ':'), 'handheld': words[1], 'file': 'shapes/' + words[2],
+                                 'width': int(words[3]), 'height': int(words[4]), 'sha256': words[5],
+                                 'flat': words[6] == 'flat'})
+            elif len(words) >= 3:
+                pictures.append({'shape': words[0].replace('x', ':'), 'handheld': words[1], 'file': None,
+                                 'why': ' '.join(words[3:])})
+        good = [p for p in pictures if p['file'] and not p['flat']]
+        checks['pictures'] = 'passed' if len(good) == 3 else 'failed'
+    else:
+        checks['pictures'] = 'missing'
+
+    flags = []
+    if not record and not was:
+        flags.append('new-app')
+    if any(x['what'] == 'internet' and x['new'] for x in asks):
+        flags.append('first-internet')
+    if any(x['new'] for x in asks if x['what'] != 'internet') or (folder and folder['new']):
+        if record:
+            flags.append('new-permission')
+    if 'process-start' in facts.get('allow-new', '').split():
+        flags.append('process-start')
+    if facts.get('returning') == 'yes':
+        flags.append('returning-id')
+    if checks['start'] == 'skipped':
+        flags.append('start-skipped')
+    if pack.get('source') == 'local' or pack.get('strict') == 'no' or \
+            not str(pack.get('image', '')).count('@sha256:'):
+        flags.append('built-for-trying')
+
+    old_commit = was['commit'] if was else None
+    compare = compare_link(entry['source'], old_commit, entry['commit'])
+    passed = all(v in ('passed', 'skipped') for v in checks.values())
+    report = {
+        'report': 1,
+        'id': m['id'], 'name': m['name'], 'by': m['by'], 'kind': m['kind'], 'what': m['what'], 'line': m['line'],
+        'version': m['version'], 'build': int(m['build']), 'api': int(m['api']), 'runtime': m['runtime'],
+        'license': m['license'],
+        'source': {'repository': entry['source'], 'tag': entry['tag'], 'commit': entry['commit'],
+                   'subdir': entry['subdir'], 'compare': compare},
+        'published': {'build': record['build'], 'version': record['version'], 'commit': old_commit}
+        if record else None,
+        'pack': {'file': pack.get('file'), 'size': int(pack.get('size', 0)), 'on_card': int(pack.get('on-card', 0)),
+                 'sha256': pack.get('sha256'), 'twice': pack.get('twice'), 'image': pack.get('image')},
+        'asks': asks, 'folder': folder,
+        'memory': int(m['memory']) if 'memory' in m else None,
+        'tested': entry['tested'],
+        'checks': checks, 'lint': lint, 'start': start, 'pictures': pictures,
+        'flags': flags, 'passed': passed,
+    }
+    with open(os.path.join(d, 'report.json'), 'w') as f:
+        json.dump(report, f, indent=1, sort_keys=True, ensure_ascii=False)
+        f.write('\n')
+
+    # The same for people
+    mark = {'passed': 'passed', 'failed': '**failed**', 'skipped': 'skipped', 'missing': '**did not run**'}
+    o = []
+    o.append('## %s %s (build %s)' % (cell(m['name']), cell(m['version']), m['build']))
+    o.append('')
+    o.append('%s, by %s. %s' % (cell(m['what']), cell(m['by']), cell(m['line'])))
+    o.append('')
+    if record:
+        o.append('An update: the store has build %d (%s).' % (record['build'], cell(record['version'])))
+    else:
+        o.append('**A new app.**')
+    o.append('')
+    o.append('| | |')
+    o.append('|---|---|')
+    o.append('| Pack | `%s`, %s; %s on the card |' % (pack.get('file'), kb(report['pack']['size']),
+                                                   kb(report['pack']['on_card'])))
+    o.append('| SHA-256 | `%s` |' % pack.get('sha256'))
+    o.append('| Built | twice, to the same bytes, in `%s` |' % pack.get('image'))
+    o.append('| API level | %s, runtime %s |' % (m['api'], cell(m['runtime'])))
+    o.append('| License | %s |' % cell(m['license']))
+    o.append('| Memory | %s |' % ('%s MB at most, by its manifest' % m['memory'] if 'memory' in m
+                                  else 'no line: held to 256 MB'))
+    o.append('| Tested on | %s |' % ' '.join(entry['tested']))
+    o.append('| Source | %s at `%s` (`%s`), folder `%s` |' % (entry['source'], entry['tag'], entry['commit'],
+                                                             entry['subdir']))
+    if compare:
+        o.append('| Changes | [since the published version](%s) |' % compare)
+    elif old_commit and old_commit != entry['commit']:
+        o.append('| Changes | from `%s` to `%s` (its host has no page this knows to link) |'
+                 % (old_commit, entry['commit']))
+    o.append('')
+    o.append('### What it asks for')
+    o.append('')
+    if not asks and not folder:
+        o.append('Nothing beyond its own folder.')
+    else:
+        o.append('| | The maker\'s reason | |')
+        o.append('|---|---|---|')
+        for x in asks:
+            o.append('| `%s` | %s | %s |' % (x['what'], cell(x['reason']), '**new**' if x['new'] else ''))
+        if folder:
+            o.append('| the card folder `%s` | | %s |' % (cell(folder['name']), '**new**' if folder['new'] else ''))
+    o.append('')
+    o.append('### Checks')
+    o.append('')
+    o.append('| Check | |')
+    o.append('|---|---|')
+    o.append('| Entry | %s |' % mark[checks['entry']])
+    o.append('| Build, manifest, icon, program (`zyper check --strict`, twice) | %s |' % mark[checks['build']])
+    o.append('| Lint | %s |' % mark[checks['lint']])
+    o.append('| Start | %s%s |' % (mark[checks['start']], ': ' + cell(start['why']) if start.get('why') else ''))
+    o.append('| Pictures of it | %s |' % mark[checks['pictures']])
+    if lint:
+        o.append('')
+        o.append('### Lint')
+        o.append('')
+        for f_ in lint:
+            o.append('- %s, %s, `%s`: %s' % (f_['level'], f_['rule'], cell(f_['where']), cell(f_['what'])))
+    o.append('')
+    o.append('### Pictures')
+    o.append('')
+    if not pictures:
+        o.append('None were taken.')
+    for p in pictures:
+        if p['file']:
+            o.append('- %s, as `%s`: %d x %d%s, `%s` (sha256 `%s`)'
+                     % (p['shape'], p['handheld'], p['width'], p['height'],
+                        ', **one flat color**' if p['flat'] else '', p['file'], p['sha256'][:16]))
+        else:
+            o.append('- %s, as `%s`: **no picture** (%s)' % (p['shape'], p['handheld'], cell(p.get('why', ''))))
+    if pictures:
+        o.append('')
+        o.append('The pictures are files of this report, beside it in the run\'s artifact.')
+    if flags:
+        o.append('')
+        o.append('### For a maintainer')
+        o.append('')
+        words = {
+            'new-app': 'A new app.',
+            'first-internet': 'It asks for `internet`, and the published version did not: a maintainer decides.',
+            'new-permission': 'It asks for more than the published version does.',
+            'process-start': 'Its entry allows it to start other programs (`allow process-start`).',
+            'returning-id': 'The store had an app with this id before.',
+            'start-skipped': 'The start in the box was not tried.',
+            'built-for-trying': 'Not built the catalog\'s way (another image, a local source, or warnings '
+                                'left as warnings): this pack is for trying, and is not published.',
+        }
+        for flag in flags:
+            o.append('- %s' % words[flag])
+    o.append('')
+    o.append('**%s**' % ('Every check that ran passed.' if passed else 'Not ready: see the checks above.'))
+    with open(os.path.join(d, 'report.md'), 'w') as f:
+        f.write('\n'.join(o) + '\n')
+    print('report: %s %s build %s: %s%s' % (m['id'], m['version'], m['build'], 'passed' if passed else 'not passed',
+                                            ' (' + ', '.join(flags) + ')' if flags else ''))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Refused as why:
+        sys.stderr.write('report: %s\n' % why)
+        sys.exit(1)
