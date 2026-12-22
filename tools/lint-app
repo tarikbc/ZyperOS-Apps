@@ -17,7 +17,12 @@ src/, its programs in device/, its manifest and its pack.
 | source | A manifest whose `source` is not the repository the entry builds from. |
 
 A note is not a refusal: it is for whoever reviews (a call by number through
-syscall(), a license whose text this does not know to compare).
+syscall(), a license whose text this does not know to compare). An app that
+asks for the whole card (`asks card`) always has one, since a maintainer
+decides every version of it, and a second one when no line of its source
+names ZY_DIR_CARD or ZY_DIR_CARD2: an app that never asks the SDK where the
+card is has no use for it. The paths rule holds for such an app as for any
+other: the card is where zy_dir says, never a path written out.
 
 The source is searched with its comments and its strings taken out, so a
 word in a sentence is no call. It is a search, not a proof: the box is what
@@ -132,6 +137,8 @@ def main():
     if not os.path.isdir(src):
         raise Refused('%s has no src folder: tools/build-app leaves it' % a.built)
     internet = any(what == 'internet' for what, _ in manifest['asks'])
+    card = any(what == 'card' for what, _ in manifest['asks'])
+    names_card = False
     may_start = 'process-start' in entry['allow']
     found = []           # (level, rule, where, what)
 
@@ -169,6 +176,7 @@ def main():
             m = net_call.search(line)
             if m and not internet:
                 refuse('network', where, 'it calls %s(), and the manifest has no `asks internet`' % m.group(1))
+            names_card = names_card or bool(re.search(r'\bZY_DIR_CARD2?\b', line))
             m = exec_call.search(line)
             if m and not may_start:
                 refuse('process', where, 'it calls %s(): an app starts no other program' % m.group(1))
@@ -200,6 +208,15 @@ def main():
                 note('process', rel, 'it imports syscall(): a call by its number, which no name here tells of')
     if not programs:
         note('program', 'device/', 'no program built for the handhelds is here, so no imports were read')
+
+    # The whole card
+    if card:
+        note('card', 'zyper.manifest', 'it asks for the whole card (asks card): a maintainer decides every '
+             'version of it')
+        if not names_card:
+            note('card', 'zyper.manifest', 'it asks for the whole card, and no line of its source names '
+                 'ZY_DIR_CARD: an app with one folder of its own on the card names a `folder`, or asks for the '
+                 'folder picker')
 
     # The license
     license_ = manifest['license']

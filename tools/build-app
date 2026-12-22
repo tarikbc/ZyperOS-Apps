@@ -20,8 +20,9 @@
 # What it leaves in DIR/<id> (out/<id> unless said), for the tools after it:
 #
 #     <id>-<build>.zyper       the pack
-#     pack.txt                 its id, build, size, sha256, the commit and
-#                              the image, "key value" a line
+#     pack.txt                 its id, build, size, sha256, the commit, the
+#                              image and which compiler it has, "key value"
+#                              a line
 #     zyper.manifest icon.png shots/ about.txt news.txt
 #                              as the pack has them
 #     device/                  the programs it was packed from (tools/lint-app)
@@ -49,7 +50,6 @@ OUT=$ROOT/out
 PUBLISHED=
 BUILT=
 LOCAL=
-STRICT=--strict
 ENTRY=
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -58,10 +58,9 @@ while [ $# -gt 0 ]; do
 	--published) PUBLISHED=$2; shift ;;
 	--built) BUILT=$2; shift ;;
 	# For tools/selftest alone: a repository on this computer in place of
-	# the entry's source, and zyper's warnings left as warnings. Neither is
-	# a way into the catalog.
+	# the entry's source. It is no way into the catalog: a pack built so is
+	# marked, and never listed.
 	--local-source) LOCAL=$2; shift ;;
-	--warnings) STRICT= ;;
 	-h | --help)
 		awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "$0"
 		exit 0
@@ -75,8 +74,8 @@ while [ $# -gt 0 ]; do
 	shift
 done
 [ -n "$ENTRY" ] || die "which entry? tools/build-app apps/<id>/app.txt"
-if [ -n "$LOCAL" ] || [ -z "$STRICT" ]; then
-	[ "${CATALOG_SELFTEST:-}" = 1 ] || die "--local-source and --warnings are the selftest's"
+if [ -n "$LOCAL" ]; then
+	[ "${CATALOG_SELFTEST:-}" = 1 ] || die "--local-source is the selftest's"
 fi
 command -v python3 > /dev/null 2>&1 || die "python3 is not here"
 command -v docker > /dev/null 2>&1 || die "docker is not here: the build runs in the SDK's container"
@@ -162,14 +161,21 @@ fi
 # copies out of it (the names below; zyper holds the rest to its own rules
 # inside the container), nothing is a link, a device or a pipe: a link
 # would have this computer's own file read in its place.
-READ_BACK="zyper.manifest icon.png LICENSE about.txt news.txt shots build"
+READ_BACK="zyper.manifest icon.png LICENSE about.txt news.txt shots"
 # shellcheck disable=SC2086 # names, a word each
 python3 -I "$LIB" plain "$WORK/src" $READ_BACK || die "the source is refused: a pack holds files and folders alone"
 [ -f "$WORK/src/zyper.manifest" ] || die "the source has no zyper.manifest in $SUBDIR"
-# A pack is built from source alone: zyper packs a build/device it finds
-# when it looks newer than the source, so one that came with the source
-# would be packed as it is
-[ ! -e "$WORK/src/build" ] && [ ! -L "$WORK/src/build" ] || die "the source has a build folder: a pack is built from source, and build/ is zyper's own to make"
+# A build folder that came with the source is left out, and the app is not
+# turned away for it. It cannot get into the pack: `zyper pack` removes
+# build/device and builds anew for every pack, whatever is there. But
+# build/ is where zyper writes and where this script reads the pack back,
+# so the catalog starts with none: what is in it after the build is the
+# build's.
+[ ! -L "$WORK/src/build" ] || die "the source's build is a link: the build folder is zyper's own to make"
+if [ -e "$WORK/src/build" ]; then
+	rm -rf "$WORK/src/build"
+	echo "source: its build folder is left out: the catalog builds its own"
+fi
 
 # ---- 2 and 3. the build, twice ----
 
@@ -177,14 +183,25 @@ python3 -I "$LIB" plain "$WORK/src" $READ_BACK || die "the source is refused: a 
 # downloads nothing
 docker image inspect "$IMAGE" > /dev/null 2>&1 || docker pull -q "$IMAGE" > /dev/null ||
 	die "the SDK's image $IMAGE is not here and could not be pulled"
+# The image is for one CPU, the one its compiler runs on (the toolchain file
+# it was made from: sdk-image.txt), and docker here must be of that CPU. On
+# a runner of another one the build would fail with words nobody can use.
+IMAGE_CPU=$(docker image inspect --format '{{.Architecture}}' "$IMAGE" 2> /dev/null || true)
+HERE_CPU=$(docker version --format '{{.Server.Arch}}' 2> /dev/null || true)
+[ -z "$IMAGE_CPU" ] || [ -z "$HERE_CPU" ] || [ "$IMAGE_CPU" = "$HERE_CPU" ] ||
+	die "the SDK's image is for $IMAGE_CPU, and docker here is $HERE_CPU: apps are built on a runner of the image's CPU (the repository variable CATALOG_BUILD_RUNNER names it)"
+# Which compiler the image has: the handhelds' own, or the stand-in a
+# pack is never published from (sdk/Dockerfile writes the line)
+TOOLCHAIN=$(docker run --rm --network none "$IMAGE" cat /opt/zyperos/TOOLCHAIN 2> /dev/null | head -c 300 || true)
+TOOLCHAIN=$(python3 -I "$LIB" clean "${TOOLCHAIN:-not said}")
 
 # What runs in the container: the SDK is at /opt/zyperos/sdk there, the app
 # at /app. Its lines are zyper's own.
 INSIDE='set -eu
 Z=/opt/zyperos/sdk/bin/zyper
-sh "$Z" check '$STRICT' /app
+sh "$Z" check --strict /app
 sh "$Z" pack /app
-sh "$Z" check '$STRICT' /app/build/*.zyper'
+sh "$Z" check --strict /app/build/*.zyper'
 
 build_once() {
 	cp -RP "$WORK/src" "$WORK/b$1"
@@ -243,10 +260,9 @@ for f in zyper.manifest icon.png about.txt news.txt; do
 	[ ! -f "$D/$f" ] || ON_CARD=$((ON_CARD + $(wc -c < "$D/$f" | tr -d ' ')))
 done
 {
-	printf 'id %s\nbuild %s\nfile %s\nsize %s\non-card %s\nsha256 %s\ntwice same\ncommit %s\nimage %s\n' \
-		"$ID" "$BUILD" "$PACK" "$SIZE" "$ON_CARD" "$SUM1" "$COMMIT" "$IMAGE"
+	printf 'id %s\nbuild %s\nfile %s\nsize %s\non-card %s\nsha256 %s\ntwice same\ncommit %s\nimage %s\ntoolchain %s\n' \
+		"$ID" "$BUILD" "$PACK" "$SIZE" "$ON_CARD" "$SUM1" "$COMMIT" "$IMAGE" "$TOOLCHAIN"
 	[ -z "$LOCAL" ] || printf 'source local\n'
-	[ -n "$STRICT" ] || printf 'strict no\n'
 } > "$D/pack.txt"
 
 # ---- 4. the build number ----

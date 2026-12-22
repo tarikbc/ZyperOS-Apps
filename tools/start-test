@@ -23,7 +23,8 @@
 #
 # The app is put on the VM's card as `zyper push` puts it (Apps/<id>/app.zyper,
 # its manifest and icon copied out by `zyapp extract`, everything it asks for
-# in `allowed`) and started as launch.sh's run_app starts it, with the
+# in `allowed`, the whole card among it for an app that asks `card`) and
+# started as launch.sh's run_app starts it, with the
 # launcher stopped: `zyapp start`, which mounts the pack and becomes zyrun,
 # which builds the box and becomes the app. So the box is the handheld's own.
 #
@@ -172,9 +173,22 @@ vm ssh ": > $CARD/Apps/$ID/allowed; for w in $ALLOWED; do echo \$w >> $CARD/Apps
 vm ssh "/etc/init.d/zyperos stop" > /dev/null 2>&1 || die "the launcher did not stop"
 vm dump "$WORK/before.png" > /dev/null
 
+# PLANNED: scripted input. An app whose first screen waits for a button
+# will name a file of its source in its entry (`keys FILE` in app.txt,
+# which tools/lib/catalog.py does not read yet), and the buttons in it are
+# pressed here after the first picture, before the pause. It waits for the
+# SDK's scripted input (`zyper run --headless --keys FILE`, and the same
+# file played on a handheld), which is not in the SDK yet: nothing here
+# calls it.
+
 # Started as run_app starts it: a session of its own, SDL's 2D renderer on
-# GLES2, zyapp becoming zyrun becoming the app, so the pid is the app's
-vm ssh "SDL_RENDER_DRIVER=opengles2 setsid $ZY/zyapp start $CARD/Apps $ID $CARD > /tmp/app.out 2>&1 & echo \$! > /tmp/app.pid"
+# GLES2, zyapp becoming zyrun becoming the app, so the pid is the app's.
+# zyapp's words are run_app's too: the apps, the id, the card, and the
+# second card's state file on an image that has one (--card2), which is
+# how an app with the card permission is given a second card. The card
+# itself is the `card` word of the allowed file, written above from what
+# the manifest asks for. No --picker: nobody is there to pick a folder.
+vm ssh "c2=; [ ! -f /run/cardslot/state ] || c2='--card2 /run/cardslot/state'; SDL_RENDER_DRIVER=opengles2 setsid $ZY/zyapp start $CARD/Apps $ID $CARD \$c2 > /tmp/app.out 2>&1 & echo \$! > /tmp/app.pid"
 alive() { vm ssh 'kill -0 $(cat /tmp/app.pid)' 2> /dev/null; }
 state() {
 	st=$(vm ssh 'sed -n "s/^State:[[:space:]]*\([A-Za-z]\).*/\1/p" /proc/$(cat /tmp/app.pid)/status' 2> /dev/null | head -c 1)

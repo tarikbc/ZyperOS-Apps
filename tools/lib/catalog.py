@@ -185,6 +185,13 @@ def lines_of(path, most=FILE_MAX):
 # ---- an entry: apps/<id>/app.txt ---------------------------------------------
 
 ENTRY_KEYS = ('id', 'source', 'tag', 'commit', 'subdir', 'tested', 'board', 'allow')
+# PLANNED, not read yet: `keys <file>`, a file of the source with the buttons
+# to press while the app is started and its pictures are taken, for an app
+# whose first screen waits for one. It needs the SDK's scripted input
+# (`zyper run --headless --keys FILE`), which is not in the SDK yet, and the
+# Board's reader of an entry, which refuses a key it does not know. Until
+# both are there an entry with the line is refused, with these words.
+ENTRY_PLANNED = {'keys': 'the keys line is not read yet: scripted input comes with the SDK\'s `zyper run --keys`'}
 ENTRY_NEEDED = ('id', 'source', 'tag', 'commit', 'subdir', 'tested')
 # What an entry may be allowed that the lint refuses otherwise
 ALLOWS = ('process-start',)
@@ -213,6 +220,10 @@ def source_ok(url):
         return 'it names a host and no repository'
     if any(c in url for c in '?#') or '..' in path or '//' in path:
         return 'it carries a query, a fragment or a path that goes up'
+    # The ZyperOS Board shows a source as a link, and takes these letters in
+    # its path and no other
+    if not re.match(r'[A-Za-z0-9_.~/-]+\Z', path):
+        return 'its path has a character other than letters, digits and . _ ~ / -'
     return None
 
 
@@ -244,6 +255,8 @@ def read_entry(path):
             raise Refused('%s: an entry has no empty line and no comment' % where)
         key, _, value = line.partition(' ')
         value = value.strip(' ')
+        if key in ENTRY_PLANNED:
+            raise Refused('%s: %s' % (where, ENTRY_PLANNED[key]))
         if key not in ENTRY_KEYS:
             raise Refused('%s: "%s" is no key of an entry (%s)' % (where, key, ', '.join(ENTRY_KEYS)))
         if not text_ok(value):
@@ -458,6 +471,24 @@ def read_built(path):
             raise Refused('%s line %d: a line is "<id> <build> <commit> <sha256> <api>"' % (path, n))
         built[words[0]] = {'build': int(words[1]), 'commit': words[2], 'sha256': words[3], 'api': int(words[4])}
     return built
+
+
+OWN_TOOLCHAIN = "the handhelds' own toolchain"
+
+
+def for_trying(pack):
+    """Whether a pack (its pack.txt, as read_facts gives it) was not built
+    the catalog's way, and why: from a source on this computer, in an image
+    not named by its digest, or with a compiler that is not the handhelds'
+    own. Such a pack is for trying. It is never listed. '' for a pack that
+    is the catalog's."""
+    if pack.get('source') == 'local':
+        return 'its source was a folder of this computer'
+    if '@sha256:' not in pack.get('image', ''):
+        return 'its image is not named by a digest'
+    if not pack.get('toolchain', '').startswith(OWN_TOOLCHAIN):
+        return 'its compiler is not the handhelds\' own (%s)' % clean(pack.get('toolchain', 'not said'), 80)
+    return ''
 
 
 def read_facts(path):

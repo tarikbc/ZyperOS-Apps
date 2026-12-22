@@ -41,6 +41,12 @@ die() {
 	exit 1
 }
 
+# PLANNED: scripted input. An app whose first screen waits for a button
+# will name a file of its source in its entry (`keys FILE` in app.txt,
+# which tools/lib/catalog.py does not read yet), and `zyper run` will be
+# given it below (`--keys FILE`), so that the picture is of the app in use.
+# That option is not in the SDK yet: nothing here passes it.
+
 # One picture: the app at $1 run by the zyper at $2 as handheld $3, its
 # frame into $4. Used on this computer and in the container alike. What the
 # run says goes to this script's own output, which the caller keeps.
