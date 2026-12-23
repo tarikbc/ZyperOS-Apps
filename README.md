@@ -39,6 +39,12 @@ or saves of its own names one `folder`, or asks for the folder picker. If
 yours asks for the whole card, say in the pull request why one folder or
 the picker is not enough.
 
+A player learns a button once. In every ZyperOS screen and in every app, A
+does the thing under the cursor, B goes back, and X is **More**: a short
+menu for that item, with Delete and Favorite inside it where the app has
+them. An app that gives X, A or B another job is sent back. The SDK's design
+rules have the whole map (`sdk/docs` in the firmware).
+
 ## How to submit
 
 1. Make the app with the SDK
