@@ -247,10 +247,11 @@ The Board's side is in the firmware's repository (`portal/README.md`,
 
 Once, when this repository goes up:
 
-1. Put the Board's GitHub App's id in `rulesets/main.json`, where
-   `board/decision` has the placeholder `0`, and import the file (Settings,
-   Rules, Rulesets, Import). Add that app to its bypass list, so it can
-   write `stops.txt`, `left.txt` and an entry's `board` line.
+1. Import `rulesets/main.json` (Settings, Rules, Rulesets, Import). It
+   names the Board's GitHub App by its id, for the status `board/decision`
+   and on the bypass list, so that the app can write `stops.txt`,
+   `left.txt` and an entry's `board` line. After the import, look at the
+   ruleset's bypass list: the app must be on it by its name.
    [rulesets/README.md](rulesets/README.md) has the why.
 2. Install the Board's GitHub App on this repository alone, with the
    repository permissions its own page names (`portal/README.md` in the

@@ -550,19 +550,27 @@ grep -q "^left $ID\$" "$T/list3/apps-1.txt" 2> /dev/null && ok "left $ID" || bad
 # ---- 11 ----
 part "11. is the catalog set up, and the status checks"
 out=$(python3 -I "$HERE/ready" --root "$REPO" 2>&1)
-if [ $? -eq 1 ] && printf '%s' "$out" | grep -q 'board/decision. has no integration id yet' &&
+if [ $? -eq 1 ] && ! printf '%s' "$out" | grep -q 'has no integration id yet' &&
 	printf '%s' "$out" | grep -q 'sdk-image.txt: image is still the placeholder'; then
-	ok "this repository as it is: not ready, each placeholder named"
+	ok "this repository as it is: not ready, the image's placeholder named; the Board's app is in its ruleset"
 else
-	bad "this repository as it is: not ready"
+	bad "this repository as it is: not ready for the image alone"
 fi
 under "$out"
 R=$T/set-up
 mkdir -p "$R/rulesets" "$R/.github"
 sed -e "s/sha256:0\{64\}/sha256:$(printf '%064d' 0 | tr 0 a)/" -e "s/^firmware 0\{40\}/firmware $COMMIT/" \
 	-e "s/^toolchain-sha256 0\{64\}/toolchain-sha256 $(printf '%064d' 0 | tr 0 e)/" "$REPO/sdk-image.txt" > "$R/sdk-image.txt"
-sed 's/"integration_id": 0 /"integration_id": 424242 /' "$REPO/rulesets/main.json" > "$R/rulesets/main.json"
+cp "$REPO/rulesets/main.json" "$R/rulesets/main.json"
 cp "$REPO/.github/CODEOWNERS" "$R/.github/CODEOWNERS"
+# The ruleset with no app named for the Board's status, as it was before the
+# Board's app was made: anyone who can post a status could approve an app
+mkdir -p "$T/no-app/rulesets" "$T/no-app/.github"
+cp "$R/sdk-image.txt" "$T/no-app/sdk-image.txt"
+cp "$REPO/.github/CODEOWNERS" "$T/no-app/.github/CODEOWNERS"
+sed 's/\("context": "board\/decision", "integration_id": \)[0-9]*/\10/' "$REPO/rulesets/main.json" > "$T/no-app/rulesets/main.json"
+refuses "the ruleset with the placeholder 0 for the Board's app: not ready" "has no integration id yet" \
+	python3 -I "$HERE/ready" --root "$T/no-app" --build-runner an-arm64-runner
 refuses "the same with a digest, a commit, the toolchain file and the Board's app in place, the file linux-aarch64 and no arm64 runner named: not ready" \
 	"no arm64 runner is named" python3 -I "$HERE/ready" --root "$R"
 passes "with an arm64 runner named for it: ready" python3 -I "$HERE/ready" --root "$R" --build-runner an-arm64-runner
