@@ -78,12 +78,16 @@ jobs:
       contents: read
       packages: write
     env:
-      IMAGE: ghcr.io/${{ github.repository }}-sdk
       STAND_IN: ${{ inputs.stand_in && 'yes' || 'no' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The image is named after the repository, in lower case: a container
+      # image's name takes no capital letter, and the repository's has some
+      - name: The image's name
+        run: printf 'IMAGE=ghcr.io/%s-sdk\n' "$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
 
       - name: Build, and the example packed twice inside it
         id: build

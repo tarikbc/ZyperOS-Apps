@@ -226,7 +226,7 @@ def main():
         seq = want
     if seq > catalog.SEQ_MAX:
         raise Refused('seq is past its most')
-    base_url = 'https://github.com/%s/releases/download/c%d/' % (a.repo or 'tarikbc/zyperos-apps', seq)
+    base_url = 'https://github.com/%s/releases/download/c%d/' % (a.repo or 'tarikbc/ZyperOS-Apps', seq)
 
     entries = catalog.entries(root)
     stops = catalog.read_stops(os.path.join(root, 'stops.txt'))

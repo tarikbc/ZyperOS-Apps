@@ -23,7 +23,7 @@ die() {
 	exit 1
 }
 
-REPO=tarikbc/zyperos-apps
+REPO=tarikbc/ZyperOS-Apps
 LEVEL=1
 OUT=
 while [ $# -gt 0 ]; do

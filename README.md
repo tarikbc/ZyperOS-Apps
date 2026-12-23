@@ -210,7 +210,7 @@ the catalog's releases, and the list names each by its size and SHA-256.
 ### The list
 
 `apps-<level>.txt`, one for each API level, at
-`https://github.com/tarikbc/zyperos-apps/releases/latest/download/`, where a
+`https://github.com/tarikbc/ZyperOS-Apps/releases/latest/download/`, where a
 handheld's store looks. Its grammar is the firmware's
 ([src/appcat.h](https://github.com/tarikbc/ZyperOS/blob/main/src/appcat.h)),
 and `tools/make-list` reads every list back with the firmware's own reader

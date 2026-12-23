@@ -614,10 +614,10 @@ CATALOG_GH=$T/gh.sh GH_FIX=$X
 export CATALOG_GH GH_FIX
 
 printf '[{"type":"pull_request","parameters":{"require_code_owner_review":true}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"checks","integration_id":15368},{"context":"board/decision","integration_id":424242}]}}]\n' > "$X/rules.json"
-passes "and GitHub holds main to the same rules: ready" python3 -I "$HERE/ready" --root "$R" --live tarikbc/zyperos-apps
+passes "and GitHub holds main to the same rules: ready" python3 -I "$HERE/ready" --root "$R" --live tarikbc/ZyperOS-Apps
 printf '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"checks"},{"context":"board/decision"}]}}]\n' > "$X/rules.json"
 refuses "GitHub requires the two statuses from no app in particular: not ready" "from GitHub Actions: import rulesets/main.json" \
-	python3 -I "$HERE/ready" --root "$R" --live tarikbc/zyperos-apps
+	python3 -I "$HERE/ready" --root "$R" --live tarikbc/ZyperOS-Apps
 # Code owners: every file has one but apps/
 grep -v '^\*' "$REPO/.github/CODEOWNERS" > "$R/.github/CODEOWNERS"
 refuses "a CODEOWNERS that lists what is owned and has no line for every file: not ready" 'does not start with an owner for every file' \
@@ -638,7 +638,7 @@ HEAD_SHA=$(printf '%040d' 0 | tr 0 b)
 pr_is() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" main "$5" "${6:-}" > "$X/${7:-pr}"; }
 verdict() {
 	rm -f "$X/status" "$X/comment.md" "$X/asked"
-	python3 -I "$HERE/verdict" --repo tarikbc/zyperos-apps --run 1 --head "$HEAD_SHA" --event pull_request \
+	python3 -I "$HERE/verdict" --repo tarikbc/ZyperOS-Apps --run 1 --head "$HEAD_SHA" --event pull_request \
 		--conclusion "${1:-success}" --path .github/workflows/pr.yml --root "${2:-$REPO}" 2>&1
 }
 is_failure() { grep -q 'state=failure' "$X/status" 2> /dev/null && ok "$1" || bad "$1"; }
@@ -650,7 +650,7 @@ pr_is open false "$HEAD_SHA" main 1
 printf 'added\tapps/%s/app.txt\t\n' "$ID" > "$X/files"
 out=$(verdict)
 if grep -q 'state=success' "$X/status" 2> /dev/null && grep -q 'context=checks' "$X/status" && grep -q '^## Hello Buttons' "$X/comment.md" &&
-	grep -q 'target_url=https://github.com/tarikbc/zyperos-apps/actions/runs/1$' "$X/status"; then
+	grep -q 'target_url=https://github.com/tarikbc/ZyperOS-Apps/actions/runs/1$' "$X/status"; then
 	ok "a pull request that changes one app.txt, its run passed: checks success, linked to the run whose report was read, the report as the comment"
 else
 	bad "a pull request that changes one app.txt, its run passed"
@@ -753,22 +753,22 @@ under "$out"
 MERGE=$(git -C "$C" log -1 --format=%H -G '^commit ' -- "apps/$ID/app.txt")
 reviewed() {
 	rm -f "$X/asked"
-	python3 -I "$HERE/reviewed" --repo tarikbc/zyperos-apps --root "$C" "$D"
+	python3 -I "$HERE/reviewed" --repo tarikbc/ZyperOS-Apps --root "$C" "$D"
 }
 printf '[{"number": 7, "merged_at": "2026-12-22T00:00:00Z", "merge_commit_sha": "%s", "head": {"sha": "%s"}}]\n' "$MERGE" "$HEAD_SHA" > "$X/merged.json"
 printf '{"workflow_runs": [{"id": 1, "run_number": 3, "conclusion": "success", "event": "pull_request", "path": ".github/workflows/pr.yml", "head_sha": "%s"}]}\n' "$HEAD_SHA" > "$X/runs.json"
-GOOD_STATUS='success\tgithub-actions[bot]\tBot\t41898282\thttps://github.com/tarikbc/zyperos-apps/actions/runs/1\n'
+GOOD_STATUS='success\tgithub-actions[bot]\tBot\t41898282\thttps://github.com/tarikbc/ZyperOS-Apps/actions/runs/1\n'
 printf "$GOOD_STATUS" > "$X/statuses"
 printf 'added\tapps/%s/app.txt\t\n' "$ID" > "$X/files"
 pr_is closed true "$HEAD_SHA" main 1 "$MERGE"
 passes "the publish job's question: the merged pull request changed this app.txt alone, and has main's checks on its commit" reviewed
-printf 'success\tsomebody\tUser\t7\thttps://github.com/tarikbc/zyperos-apps/actions/runs/1\n' > "$X/statuses"
+printf 'success\tsomebody\tUser\t7\thttps://github.com/tarikbc/ZyperOS-Apps/actions/runs/1\n' > "$X/statuses"
 refuses "a checks status that somebody else posted: the report is not believed" "is not believed" reviewed
-printf 'success\tgithub-actions[bot]\tBot\t7\thttps://github.com/tarikbc/zyperos-apps/actions/runs/1\n' > "$X/statuses"
+printf 'success\tgithub-actions[bot]\tBot\t7\thttps://github.com/tarikbc/ZyperOS-Apps/actions/runs/1\n' > "$X/statuses"
 refuses "a checks status under that login and another account's number" "is not believed" reviewed
 printf 'success\tgithub-actions[bot]\tBot\t41898282\thttps://github.com/somebody/else/actions/runs/1\n' > "$X/statuses"
 refuses "a checks status that links to a run of another repository" "is not believed" reviewed
-printf 'success\tgithub-actions[bot]\tBot\t41898282\thttps://github.com/tarikbc/zyperos-apps/actions/runs/2\n' > "$X/statuses"
+printf 'success\tgithub-actions[bot]\tBot\t41898282\thttps://github.com/tarikbc/ZyperOS-Apps/actions/runs/2\n' > "$X/statuses"
 refuses "a checks status that links to another run than the one that ended well" "of the number its" reviewed
 printf "$GOOD_STATUS" > "$X/statuses"
 pr_is closed true "$HEAD_SHA" main 2 "$MERGE"

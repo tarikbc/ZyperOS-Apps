@@ -2,7 +2,7 @@
   "name": "main",
   "target": "branch",
   "source_type": "Repository",
-  "source": "tarikbc/zyperos-apps",
+  "source": "tarikbc/ZyperOS-Apps",
   "enforcement": "active",
   "conditions": {
     "ref_name": {
