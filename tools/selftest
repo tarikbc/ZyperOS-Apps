@@ -56,6 +56,13 @@
 #     table and its flag in a first version and in a later one that asks
 #     for nothing new, and the list's line.
 #
+# 13. The pin: a signer, a build tool and sdk-image.txt changed on main are
+#     not what a job runs (tools/take-data lays main's entries and stops
+#     into the pinned commit's code), a stop still goes out, an entry that
+#     is a link, a folder or too large is refused, each job of the two
+#     workflows has the pinned code, and tools/ready refuses a placeholder
+#     or two pins.
+#
 # A line for each thing, "ok" or "FAIL", with the tools' own lines under it.
 # It ends with 1 when anything failed.
 set -u
@@ -563,11 +570,17 @@ sed -e "s/sha256:0\{64\}/sha256:$(printf '%064d' 0 | tr 0 a)/" -e "s/^firmware 0
 	-e "s/^toolchain-sha256 0\{64\}/toolchain-sha256 $(printf '%064d' 0 | tr 0 e)/" "$REPO/sdk-image.txt" > "$R/sdk-image.txt"
 cp "$REPO/rulesets/main.json" "$R/rulesets/main.json"
 cp "$REPO/.github/CODEOWNERS" "$R/.github/CODEOWNERS"
+# The pin, with a commit named in the two workflows (part 13 has its rules)
+mkdir -p "$R/.github/workflows"
+for w in publish.yml stop.yml; do
+	sed "s/^  CODE: \"0\{40\}\"\$/  CODE: \"$COMMIT\"/" "$REPO/.github/workflows/$w" > "$R/.github/workflows/$w"
+done
 # The ruleset with no app named for the Board's status, as it was before the
 # Board's app was made: anyone who can post a status could approve an app
 mkdir -p "$T/no-app/rulesets" "$T/no-app/.github"
 cp "$R/sdk-image.txt" "$T/no-app/sdk-image.txt"
 cp "$REPO/.github/CODEOWNERS" "$T/no-app/.github/CODEOWNERS"
+cp -R "$R/.github/workflows" "$T/no-app/.github/workflows"
 sed 's/\("context": "board\/decision", "integration_id": \)[0-9]*/\10/' "$REPO/rulesets/main.json" > "$T/no-app/rulesets/main.json"
 refuses "the ruleset with the placeholder 0 for the Board's app: not ready" "has no integration id yet" \
 	python3 -I "$HERE/ready" --root "$T/no-app" --build-runner an-arm64-runner
@@ -885,6 +898,77 @@ assert r['pack']['twice'] == 'same' and r['pack']['image'] and len(r['lint']) <=
 assert all(set(a) == {'what', 'reason', 'new'} and isinstance(a['new'], bool) for a in r['asks'])
 EOF
 then ok "report.json in the form the Board's reader holds it to: five checks, known flags, passed as the checks sum to"; else bad "report.json's form"; fi
+
+part "13. the pin: what publishes and signs is one commit's code, and main gives data alone"
+# A pinned checkout and main beside it, as the jobs have them
+P=$T/pin
+mkdir -p "$P/code" "$P/main"
+for d in code main; do
+	(cd "$REPO" && git ls-files | while IFS= read -r f; do mkdir -p "$P/$d/$(dirname "$f")" && cp "$f" "$P/$d/$f"; done)
+done
+# On main since the pin: the signer and a build tool changed, a new entry, a stop
+echo 'echo "the key is $CATALOG_SIGNING_KEY"' >> "$P/main/tools/sign-list"
+echo 'echo changed' >> "$P/main/tools/build-app"
+echo 'firmware 1111111111111111111111111111111111111111' >> "$P/main/sdk-image.txt"
+mkdir "$P/main/apps/new-app" && cp "$REPO/apps/hello-buttons/app.txt" "$P/main/apps/new-app/app.txt"
+echo "stop hello-buttons 1 a test of the pin" >> "$P/main/stops.txt"
+out=$(python3 -I "$HERE/take-data" "$P/main" "$P/code" 2>&1); rc=$?
+if [ $rc -eq 0 ] && cmp -s "$REPO/tools/sign-list" "$P/code/tools/sign-list"; then
+	ok "a signer changed on main is not the one beside the key: the pinned tools/sign-list is run"
+else
+	bad "the signer in the job's folder is not the pinned one (take-data ended with $rc)"
+fi
+if cmp -s "$REPO/tools/build-app" "$P/code/tools/build-app" && cmp -s "$REPO/sdk-image.txt" "$P/code/sdk-image.txt"; then
+	ok "nor a build tool, nor the file that names the firmware's commit and the container"
+else
+	bad "a build tool or sdk-image.txt in the job's folder is main's"
+fi
+if [ -f "$P/code/apps/new-app/app.txt" ] && grep -q 'a test of the pin' "$P/code/stops.txt"; then
+	ok "main's data is taken: the new entry, and the stop, which goes out with the pinned code"
+else
+	bad "main's entry or its stop line did not reach the job's folder"
+fi
+if printf '%s' "$out" | grep -q '::warning::main.s code is not the pinned code in 3 files (sdk-image.txt, tools/build-app, tools/sign-list)'; then
+	ok "and the job says which code main has otherwise: $(printf '%s' "$out" | sed -n 's/.*\(::warning::[^.]*\)\..*/\1/p')"
+else
+	bad "the job does not name the three changed code files"
+fi
+under "$out"
+rm -r "$P/main/apps/hello-buttons"
+python3 -I "$HERE/take-data" "$P/main" "$P/code" > /dev/null 2>&1
+[ ! -e "$P/code/apps/hello-buttons" ] && ok "an entry main removed is not left over from the pinned commit" ||
+	bad "an entry that main removed is still in the job's folder"
+ln -s /etc/passwd "$P/main/apps/new-app/more"
+refuses "a link in an entry: refused, nothing taken" "apps/new-app/more is no plain file" python3 -I "$HERE/take-data" "$P/main" "$P/code"
+rm "$P/main/apps/new-app/more"
+mkdir "$P/main/apps/new-app/tools"
+refuses "a folder in an entry: refused" "apps/new-app/tools is no plain file" python3 -I "$HERE/take-data" "$P/main" "$P/code"
+rmdir "$P/main/apps/new-app/tools"
+mkdir "$P/main/apps/Not_An_Id"
+refuses "a folder whose name is no id: refused" "its name is no app's id" python3 -I "$HERE/take-data" "$P/main" "$P/code"
+rmdir "$P/main/apps/Not_An_Id"
+head -c 1100000 /dev/zero > "$P/main/apps/new-app/big"
+refuses "a file over a megabyte: refused" "more than the 1048576" python3 -I "$HERE/take-data" "$P/main" "$P/code"
+rm "$P/main/apps/new-app/big"
+rm "$P/main/stops.txt" && ln -s /etc/hosts "$P/main/stops.txt"
+refuses "stops.txt as a link: refused" "stops.txt is no plain file" python3 -I "$HERE/take-data" "$P/main" "$P/code"
+# The workflows themselves: every job that runs a tool has the pinned code
+for w in publish.yml stop.yml; do
+	f=$REPO/.github/workflows/$w
+	jobs=$(grep -c '^  [a-z-]*:$' "$f")
+	jobs=$((jobs - 2))   # `push:` and `run:` under on: and defaults: are no jobs
+	pinned=$(grep -c 'ref: \${{ env.CODE }}' "$f")
+	taken=$(grep -c 'run: python3 -I tools/take-data data \.$' "$f")
+	plain=$(awk '/uses: actions\/checkout@/ { getline a; getline b; if (b !~ /ref:|path:|repository:/) n++ } END { print n + 0 }' "$f")
+	if [ "$pinned" -eq "$jobs" ] && [ "$taken" -eq "$jobs" ] && [ "$plain" -eq 0 ] && grep -q '^  CODE: "[0-9a-f]\{40\}"$' "$f"; then
+		ok "$w: each of its $jobs jobs checks out the pinned code and takes main's data, and none checks out main as code"
+	else
+		bad "$w: $jobs jobs, $pinned with the pinned code, $taken that take data, $plain that check out main as code"
+	fi
+done
+refuses "the placeholder for the pin: not ready" "CODE is still the placeholder" python3 -I "$HERE/ready" --root "$REPO"
+sed "s/^  CODE: .*/  CODE: \"$(printf '%040d' 0 | tr 0 b)\"/" "$R/.github/workflows/stop.yml" > "$R/.github/workflows/stop.new" && mv "$R/.github/workflows/stop.new" "$R/.github/workflows/stop.yml"
+refuses "two workflows that name two commits: not ready" "name two commits for the code" python3 -I "$HERE/ready" --root "$R"
 
 echo "selftest: $FAILS failed"
 [ "$FAILS" -eq 0 ]

@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Lay main's DATA into the pinned CODE, for the jobs that publish and sign.
+
+    tools/take-data DATA ROOT
+
+ROOT is a checkout of the one commit the workflows name (CODE, moved only by
+tools/pin): its tools, its sdk/, sdk-image.txt, rulesets/ and CODEOWNERS are
+what a job runs and reads. DATA is main as it was pushed. Of DATA only this
+is taken, and nothing of it is run:
+
+  apps/<id>/<file>   the entries: <id> by the rule for an id, plain files
+                     right in the folder, FILES_MOST of them and FILE_MOST
+                     bytes each at the most
+  stops.txt, left.txt
+
+A link, a folder inside an entry, a name that is no id, a file over the
+size: refused, with the name, and nothing is taken. ROOT's own apps/,
+stops.txt and left.txt are put away first, so no entry of the pinned commit
+is left where main has removed it.
+
+Then it says, and does not refuse, where main's code is another than the
+pinned code: a job goes on with the pinned code (a stop must go out), and
+the line tells the maintainer that the pin is behind, or that somebody
+changed the code on main.
+"""
+import filecmp
+import os
+import shutil
+import stat
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+import catalog  # noqa: E402
+
+FILES_MOST = 16
+FILE_MOST = 1024 * 1024
+# What a job runs or reads as code: never taken from DATA
+CODE = ('tools', 'sdk', 'sdk-image.txt', 'rulesets', os.path.join('.github', 'CODEOWNERS'))
+PLAIN = ('stops.txt', 'left.txt')
+
+
+class Refused(Exception):
+    pass
+
+
+def plain_file(path, what):
+    """`path` as a plain file within the size, or a refusal that names it"""
+    try:
+        st = os.lstat(path)
+    except OSError as why:
+        raise Refused('%s cannot be read: %s' % (what, why.strerror))
+    if not stat.S_ISREG(st.st_mode):
+        raise Refused('%s is no plain file' % what)
+    if st.st_size > FILE_MOST:
+        raise Refused('%s is %d bytes, more than the %d a file of the catalog has at the most' % (what, st.st_size, FILE_MOST))
+
+
+def entries(data):
+    """The (id, [file names]) of DATA's apps/, each by the rules"""
+    apps = os.path.join(data, 'apps')
+    try:
+        st = os.lstat(apps)
+    except OSError:
+        return []
+    if not stat.S_ISDIR(st.st_mode):
+        raise Refused('apps is no folder')
+    found = []
+    for name in sorted(os.listdir(apps)):
+        at = os.path.join(apps, name)
+        if not catalog.id_ok(name):
+            raise Refused('apps/%s: its name is no app\'s id' % name)
+        if not stat.S_ISDIR(os.lstat(at).st_mode):
+            raise Refused('apps/%s is no folder' % name)
+        files = sorted(os.listdir(at))
+        if len(files) > FILES_MOST:
+            raise Refused('apps/%s has %d files, more than the %d an entry has at the most' % (name, len(files), FILES_MOST))
+        for f in files:
+            plain_file(os.path.join(at, f), 'apps/%s/%s' % (name, f))
+        found.append((name, files))
+    return found
+
+
+def copy(src, dst):
+    """One plain file, opened without following a link"""
+    fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as f:
+        body = f.read(FILE_MOST + 1)
+    if len(body) > FILE_MOST:
+        raise Refused('%s grew over the size while it was read' % src)
+    with open(dst, 'wb') as f:
+        f.write(body)
+
+
+def files_under(root, rel):
+    """Every file under root/rel, as paths from root; a link by its own name"""
+    top = os.path.join(root, rel)
+    if not os.path.lexists(top):
+        return {}
+    if not os.path.isdir(top) or os.path.islink(top):
+        return {rel: top}
+    out = {}
+    for folder, dirs, names in os.walk(top):
+        dirs[:] = sorted(d for d in dirs if d != '__pycache__')
+        for n in names:
+            p = os.path.join(folder, n)
+            out[os.path.relpath(p, root)] = p
+    return out
+
+
+def code_differs(data, root):
+    """The code paths that main has otherwise than the pinned commit"""
+    differ = []
+    for rel in CODE:
+        a, b = files_under(data, rel), files_under(root, rel)
+        for path in sorted(set(a) | set(b)):
+            if path not in a or path not in b:
+                differ.append(path)
+            elif os.path.islink(a[path]) or os.path.islink(b[path]) or not filecmp.cmp(a[path], b[path], shallow=False):
+                differ.append(path)
+    return differ
+
+
+def main(argv):
+    if len(argv) != 3:
+        sys.stderr.write(__doc__)
+        return 2
+    data, root = argv[1], argv[2]
+    try:
+        if os.path.realpath(data) == os.path.realpath(root):
+            raise Refused('DATA and ROOT are one folder')
+        found = entries(data)
+        for name in PLAIN:
+            plain_file(os.path.join(data, name), name)
+        # ROOT's own data away, then main's in its place
+        shutil.rmtree(os.path.join(root, 'apps'), ignore_errors=True)
+        os.makedirs(os.path.join(root, 'apps'))
+        for name, files in found:
+            os.mkdir(os.path.join(root, 'apps', name))
+            for f in files:
+                copy(os.path.join(data, 'apps', name, f), os.path.join(root, 'apps', name, f))
+        for name in PLAIN:
+            copy(os.path.join(data, name), os.path.join(root, name))
+    except (Refused, OSError) as why:
+        sys.stderr.write('take-data: refused: %s\n' % why)
+        return 1
+    print('take-data: %d entries, stops.txt and left.txt taken from main' % len(found))
+    differ = code_differs(data, root)
+    if differ:
+        shown = ', '.join(differ[:8]) + (' and %d more' % (len(differ) - 8) if len(differ) > 8 else '')
+        print('::warning::main\'s code is not the pinned code in %d file%s (%s). This job ran the PINNED code. '
+              'If the change on main is yours and reviewed, move the pin with tools/pin; if it is not, somebody '
+              'changed the catalog\'s code.' % (len(differ), '' if len(differ) == 1 else 's', shown))
+    else:
+        print('take-data: main\'s code is the pinned code')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

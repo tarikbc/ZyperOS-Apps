@@ -284,6 +284,34 @@ GitHub: decide it on the Board, which merges it.
 the store, sign and publish run it first and stop on a placeholder: in
 `sdk-image.txt`, in the ruleset, or in the rules GitHub holds `main` to.
 
+### The pin: whose code publishes and signs
+
+The jobs of `publish.yml` and `stop.yml`, the one that holds the signing key
+among them, do not run `main`'s tools. Each checks out ONE commit, named by
+its whole sum in the line `CODE:` of both workflows, and runs that commit's
+`tools/`, with its `sdk/`, `sdk-image.txt` (which names the firmware's
+commit and the build's container), `rulesets/` and `CODEOWNERS`. From `main`
+a job takes data alone, with `tools/take-data`: the entries `apps/<id>/`,
+`stops.txt` and `left.txt`, as plain files within a size, and it runs none
+of it.
+
+Why: the Board's GitHub App may write to `main` past the ruleset, because it
+merges an approved app and writes stops. Without the pin, whoever held the
+App's key could change `tools/sign-list` on `main`, and the next run would
+run it beside the signing key.
+
+| | What it can do with the pin |
+|---|---|
+| The Board's App, as it is meant | Merge an approved app; write `stops.txt`, `left.txt` and an entry's `board` line. All of it is data. |
+| A stolen key of the Board's App | Write data: put an entry on `main` unapproved, or stop an app. The pinned tools still build an entry from its named source, lint it and report it, and `tools/reviewed` still refuses a pack whose commit no maintainer approved. It cannot change a tool, the container, the firmware's commit or a workflow, so it cannot reach the signing key. Take the App's key away on GitHub, and remove what it wrote. |
+| A change to a workflow, the pin among them | Only an account with the right to change workflows: the App has none. |
+
+To change the catalog's code: merge the change to `main` as any other, read
+it there, then `tools/pin COMMIT` and commit the two workflow files by
+themselves. Until then the jobs go on with the pinned code and say, as a
+warning on the run, which code files `main` has otherwise. `tools/pin` alone
+says where the pin is; `tools/ready` refuses the placeholder.
+
 `tools/selftest` runs the whole path on one computer, with a key it makes
 for the run and no network: see [CONTRIBUTING.md](CONTRIBUTING.md).
 

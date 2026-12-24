@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""The commit whose code publishes and signs: say it, or move it.
+
+    tools/pin              what the two workflows name, and whether main's
+                           code is that commit's
+    tools/pin COMMIT       name COMMIT in publish.yml and stop.yml
+
+The jobs that publish, and the one that holds the signing key, check out the
+commit that the line `CODE:` of .github/workflows/publish.yml and stop.yml
+names, by its whole sum, and take only data from main (tools/take-data). So
+a push to main does not change what runs beside the key: the pin does, and
+the pin is a line of a workflow file, which only an account with the right
+to change workflows can push. The Board's GitHub App has no such right.
+
+Move the pin after you have read the difference this prints, in a commit of
+its own. COMMIT must be on main already (an ancestor of HEAD).
+"""
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+FILES = ('.github/workflows/publish.yml', '.github/workflows/stop.yml')
+LINE = re.compile(r'^  CODE: "([0-9a-f]{40})"$', re.M)
+CODE = ('tools', 'sdk', 'sdk-image.txt', 'rulesets', '.github/CODEOWNERS')
+
+
+def git(*args):
+    done = subprocess.run(('git', '-C', ROOT) + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return done.returncode, done.stdout.decode().strip()
+
+
+def pins():
+    found = {}
+    for name in FILES:
+        with open(os.path.join(ROOT, name), encoding='utf-8') as f:
+            m = LINE.findall(f.read())
+        if len(m) != 1:
+            sys.exit('pin: %s has not exactly one line   CODE: "<40 hex digits>"' % name)
+        found[name] = m[0]
+    return found
+
+
+def main(argv):
+    now = pins()
+    if len(set(now.values())) != 1:
+        sys.exit('pin: the two workflows name two commits: %s' % ', '.join('%s %s' % kv for kv in sorted(now.items())))
+    old = now[FILES[0]]
+    if len(argv) == 1:
+        print('pin: %s' % ('the placeholder: nothing is published or signed until a commit is named' if old == '0' * 40 else old))
+        if old != '0' * 40:
+            rc, names = git('diff', '--name-only', old, 'HEAD', '--', *CODE)
+            if rc:
+                sys.exit('pin: git has no commit %s here' % old)
+            print('pin: HEAD\'s code is the pinned code' if not names else
+                  'pin: HEAD has other code than the pin in:\n  ' + names.replace('\n', '\n  '))
+        return 0
+    if len(argv) != 2 or argv[1].startswith('-'):
+        sys.stderr.write(__doc__)
+        return 2
+    rc, new = git('rev-parse', '--verify', '--quiet', argv[1] + '^{commit}')
+    if rc or not re.fullmatch(r'[0-9a-f]{40}', new):
+        sys.exit('pin: %s is no commit here' % argv[1])
+    if git('merge-base', '--is-ancestor', new, 'HEAD')[0]:
+        sys.exit('pin: %s is not on this branch: a pin names a commit that main has' % new)
+    if old != '0' * 40:
+        rc, stat = git('diff', '--stat', old, new, '--', *CODE)
+        print('pin: from %s to %s, the code changes in:\n%s' % (old, new, stat or '  nothing'))
+    for name in FILES:
+        path = os.path.join(ROOT, name)
+        with open(path, encoding='utf-8') as f:
+            text = f.read()
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(LINE.sub('  CODE: "%s"' % new, text))
+    print('pin: %s is named in %s. Commit the two files by themselves, and push them from an account that may '
+          'change workflows.' % (new, ' and '.join(FILES)))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

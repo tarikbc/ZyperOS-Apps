@@ -31,6 +31,12 @@ concurrency:
   group: catalog-publish
   cancel-in-progress: false
 
+# The commit whose tools, sdk/, sdk-image.txt, rulesets/ and CODEOWNERS
+# every job here runs and reads: its whole sum, moved only by tools/pin, in
+# a commit of its own. All zeros is the placeholder: nothing runs with it.
+env:
+  CODE: "0000000000000000000000000000000000000000"
+
 defaults:
   run:
     shell: bash
@@ -42,9 +48,21 @@ jobs:
     env:
       ZYPEROS_FIRMWARE: ${{ github.workspace }}/firmware
     steps:
+      # The catalog's CODE, at the one commit CODE names (tools/pin): what
+      # this job runs is not what a push to main says
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.CODE }}
           persist-credentials: false
+      # The catalog's DATA: main as it was pushed, with its history, beside
+      # the code. Only its entries, stops.txt and left.txt are taken
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: data
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Main's data into the pinned code
+        run: python3 -I tools/take-data data .
 
       # A catalog with a placeholder still in place publishes nothing
       - name: Is the catalog set up to publish
@@ -119,9 +137,21 @@ jobs:
     env:
       ZYPEROS_FIRMWARE: ${{ github.workspace }}/firmware
     steps:
+      # The catalog's CODE, at the one commit CODE names (tools/pin): what
+      # this job runs is not what a push to main says
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.CODE }}
           persist-credentials: false
+      # The catalog's DATA: main as it was pushed, with its history, beside
+      # the code. Only its entries, stops.txt and left.txt are taken
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: data
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Main's data into the pinned code
+        run: python3 -I tools/take-data data .
 
       - name: Which ZyperOS the tools are from
         id: pin
@@ -189,9 +219,21 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      # The catalog's CODE, at the one commit CODE names (tools/pin): what
+      # this job runs is not what a push to main says
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.CODE }}
           persist-credentials: false
+      # The catalog's DATA: main as it was pushed, with its history, beside
+      # the code. Only its entries, stops.txt and left.txt are taken
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: data
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Main's data into the pinned code
+        run: python3 -I tools/take-data data .
 
       - name: Which ZyperOS the tools are from
         id: pin

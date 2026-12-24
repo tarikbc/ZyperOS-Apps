@@ -97,6 +97,26 @@ def of_file(root, runner):
     except (OSError, ValueError, AttributeError, catalog.Refused) as why:
         lacks.append('rulesets/main.json cannot be read: %s' % why)
 
+    # The pin: the commit whose code publishes and signs (tools/pin), one and
+    # the same in the two workflows, and no placeholder
+    pins = []
+    for name in ('publish.yml', 'stop.yml'):
+        try:
+            with open(os.path.join(root, '.github', 'workflows', name), encoding='utf-8') as f:
+                found = re.findall(r'^  CODE: "([0-9a-f]{40})"$', f.read(), re.M)
+        except OSError as why:
+            lacks.append('.github/workflows/%s cannot be read: %s' % (name, why.strerror))
+            continue
+        if len(found) != 1:
+            lacks.append('.github/workflows/%s has not exactly one line CODE: "<a commit\'s whole sum>"' % name)
+        else:
+            pins.append(found[0])
+    if len(pins) == 2 and pins[0] != pins[1]:
+        lacks.append('.github/workflows: publish.yml and stop.yml name two commits for the code (tools/pin names one)')
+    elif pins and pins[0] == '0' * 40:
+        lacks.append('.github/workflows: CODE is still the placeholder: no commit\'s code is named to publish and '
+                     'sign with (tools/pin COMMIT)')
+
     try:
         rules = catalog.read_owners(os.path.join(root, '.github', 'CODEOWNERS'))
         if not rules or rules[0][0] != '*' or not rules[0][1]:
