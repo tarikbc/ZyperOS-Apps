@@ -93,7 +93,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BUILD_RUNNER: ${{ vars.CATALOG_BUILD_RUNNER }}
-        run: python3 -I tools/ready --live "$GITHUB_REPOSITORY" --build-runner "$BUILD_RUNNER"
+        run: python3 -I tools/ready --live "$GITHUB_REPOSITORY" --build-runner "$BUILD_RUNNER" --workflows data/.github/workflows --code "$CODE"
 
       - name: Which ZyperOS the tools are from
         id: pin
@@ -241,7 +241,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BUILD_RUNNER: ${{ vars.CATALOG_BUILD_RUNNER }}
-        run: python3 -I tools/ready --live "$GITHUB_REPOSITORY" --build-runner "$BUILD_RUNNER"
+        run: python3 -I tools/ready --live "$GITHUB_REPOSITORY" --build-runner "$BUILD_RUNNER" --workflows data/.github/workflows --code "$CODE"
 
       # The key is in this one step's environment, and in no other's
       - name: Sign each list, and verify what was signed

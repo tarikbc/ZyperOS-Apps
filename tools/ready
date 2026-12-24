@@ -54,7 +54,7 @@ DIGEST = re.compile(r'[^@\s]+@sha256:([0-9a-f]{64})\Z')
 TOOLCHAIN = re.compile(r'https://[A-Za-z0-9._~/-]+/zyperos-sdk-toolchain-[A-Za-z0-9._-]+-linux-(aarch64|x86_64)\.tar\.xz\Z')
 
 
-def of_file(root, runner):
+def of_file(root, runner, workflows=None, code=None):
     """What the repository's own files lack, and the two integration ids
     the ruleset names."""
     lacks = []
@@ -99,10 +99,14 @@ def of_file(root, runner):
 
     # The pin: the commit whose code publishes and signs (tools/pin), one and
     # the same in the two workflows, and no placeholder
+    # The workflows read are the ones that RUN: in a job they are main's
+    # (--workflows data/.github/workflows), never the pinned commit's own,
+    # which name the pin before it. --code is the sum the running workflow
+    # checked this code out by: it must be the pin, and what is here.
     pins = []
     for name in ('publish.yml', 'stop.yml'):
         try:
-            with open(os.path.join(root, '.github', 'workflows', name), encoding='utf-8') as f:
+            with open(os.path.join(workflows or os.path.join(root, '.github', 'workflows'), name), encoding='utf-8') as f:
                 found = re.findall(r'^  CODE: "([0-9a-f]{40})"$', f.read(), re.M)
         except OSError as why:
             lacks.append('.github/workflows/%s cannot be read: %s' % (name, why.strerror))
@@ -116,6 +120,13 @@ def of_file(root, runner):
     elif pins and pins[0] == '0' * 40:
         lacks.append('.github/workflows: CODE is still the placeholder: no commit\'s code is named to publish and '
                      'sign with (tools/pin COMMIT)')
+    if code is not None:
+        if not re.fullmatch(r'[0-9a-f]{40}', code) or any(p != code for p in pins) or len(pins) != 2:
+            lacks.append('the code this job runs (%s) is not the commit the two workflows name' % (code or 'none'))
+        done = subprocess.run(['git', '-C', root, 'rev-parse', 'HEAD'], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        here = done.stdout.decode().strip()
+        if done.returncode or here != code:
+            lacks.append('the code checked out here (%s) is not the pinned commit %s' % (here or 'no commit', code))
 
     try:
         rules = catalog.read_owners(os.path.join(root, '.github', 'CODEOWNERS'))
@@ -179,6 +190,8 @@ def main():
     ap.add_argument('--root')
     ap.add_argument('--live')
     ap.add_argument('--build-runner', default='')
+    ap.add_argument('--workflows')
+    ap.add_argument('--code')
     ap.add_argument('-h', '--help', action='store_true')
     a = ap.parse_args()
     if a.help:
@@ -188,7 +201,7 @@ def main():
     runner = a.build_runner.strip()
     if runner and not re.match(r'[A-Za-z0-9._-]{1,64}\Z', runner):
         raise catalog.Refused('--build-runner is a runner\'s label')
-    lacks, board = of_file(root, runner)
+    lacks, board = of_file(root, runner, a.workflows, a.code)
     if a.live and not lacks:
         lacks += of_github(a.live, board)
     for line in lacks:

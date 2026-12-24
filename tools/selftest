@@ -900,6 +900,10 @@ EOF
 then ok "report.json in the form the Board's reader holds it to: five checks, known flags, passed as the checks sum to"; else bad "report.json's form"; fi
 
 part "13. the pin: what publishes and signs is one commit's code, and main gives data alone"
+# This repository as it was before a pin was named
+mkdir -p "$T/placeholder/.github/workflows" "$T/placeholder/rulesets"
+cp "$R/sdk-image.arm" "$T/placeholder/sdk-image.txt"; cp "$REPO/rulesets/main.json" "$T/placeholder/rulesets/"; cp "$REPO/.github/CODEOWNERS" "$T/placeholder/.github/"
+for w in publish.yml stop.yml; do sed 's/^  CODE: .*/  CODE: "0000000000000000000000000000000000000000"/' "$REPO/.github/workflows/$w" > "$T/placeholder/.github/workflows/$w"; done
 # A pinned checkout and main beside it, as the jobs have them
 P=$T/pin
 mkdir -p "$P/code" "$P/main"
@@ -966,7 +970,24 @@ for w in publish.yml stop.yml; do
 		bad "$w: $jobs jobs, $pinned with the pinned code, $taken that take data, $plain that check out main as code"
 	fi
 done
-refuses "the placeholder for the pin: not ready" "CODE is still the placeholder" python3 -I "$HERE/ready" --root "$REPO"
+refuses "the placeholder for the pin: not ready" "CODE is still the placeholder" python3 -I "$HERE/ready" --root "$T/placeholder"
+# In a job the code is the pinned commit, whose own workflows name the pin
+# BEFORE it (or the placeholder): the ones read are the running ones, main's
+G=$T/pinned-checkout
+mkdir -p "$G" && cp -R "$R/." "$G/" && mkdir -p "$T/running"
+for w in publish.yml stop.yml; do sed 's/^  CODE: .*/  CODE: "0000000000000000000000000000000000000000"/' "$REPO/.github/workflows/$w" > "$G/.github/workflows/$w"; done
+(cd "$G" && git init -q . && git add -A && git -c user.name=selftest -c user.email=selftest@example.org commit -q -m pinned)
+sum=$(git -C "$G" rev-parse HEAD)
+for w in publish.yml stop.yml; do sed "s/^  CODE: .*/  CODE: \"$sum\"/" "$REPO/.github/workflows/$w" > "$T/running/$w"; done
+passes "a pinned checkout whose own workflows hold the placeholder, the running workflows naming it: ready" \
+	python3 -I "$HERE/ready" --root "$G" --build-runner an-arm64-runner --workflows "$T/running" --code "$sum"
+refuses "the same read from its own workflows: not ready, so a job must read the running ones" "CODE is still the placeholder" \
+	python3 -I "$HERE/ready" --root "$G" --build-runner an-arm64-runner
+refuses "a job whose CODE is not what the workflows name: not ready" "is not the commit the two workflows name" \
+	python3 -I "$HERE/ready" --root "$G" --build-runner an-arm64-runner --workflows "$T/running" --code "$(printf '%040d' 0 | tr 0 c)"
+echo changed >> "$G/tools/sign-list" && (cd "$G" && git -c user.name=selftest -c user.email=selftest@example.org commit -q -a -m moved)
+refuses "a checkout that is not the pinned commit: not ready" "is not the pinned commit" \
+	python3 -I "$HERE/ready" --root "$G" --build-runner an-arm64-runner --workflows "$T/running" --code "$sum"
 sed "s/^  CODE: .*/  CODE: \"$(printf '%040d' 0 | tr 0 b)\"/" "$R/.github/workflows/stop.yml" > "$R/.github/workflows/stop.new" && mv "$R/.github/workflows/stop.new" "$R/.github/workflows/stop.yml"
 refuses "two workflows that name two commits: not ready" "name two commits for the code" python3 -I "$HERE/ready" --root "$R"
 
