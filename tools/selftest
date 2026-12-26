@@ -743,7 +743,9 @@ chmod +x "$T/gh.sh"
 CATALOG_GH=$T/gh.sh GH_FIX=$X
 export CATALOG_GH GH_FIX
 
-printf '[{"type":"pull_request","parameters":{"require_code_owner_review":true}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"checks","integration_id":15368},{"context":"board/decision","integration_id":424242}]}}]\n' > "$X/rules.json"
+# The Board's app is the one the ruleset file names
+BOARD=$(sed -n 's/.*"context": "board\/decision", "integration_id": \([0-9]*\).*/\1/p' "$REPO/rulesets/main.json")
+printf '[{"type":"pull_request","parameters":{"require_code_owner_review":true}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"checks","integration_id":15368},{"context":"board/decision","integration_id":%s}]}}]\n' "$BOARD" > "$X/rules.json"
 passes "and GitHub holds main to the same rules: ready" python3 -I "$HERE/ready" --root "$R" --live tarikbc/ZyperOS-Apps
 printf '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"checks"},{"context":"board/decision"}]}}]\n' > "$X/rules.json"
 refuses "GitHub requires the two statuses from no app in particular: not ready" "from GitHub Actions: import rulesets/main.json" \
@@ -1041,7 +1043,7 @@ if [ -f "$P/code/apps/new-app/app.txt" ] && grep -q 'a test of the pin' "$P/code
 else
 	bad "main's entry or its stop line did not reach the job's folder"
 fi
-if printf '%s' "$out" | grep -q '::warning::main.s code is not the pinned code in 3 files (sdk-image.txt, tools/build-app, tools/sign-list)'; then
+if printf '%s' "$out" | grep -q '::warning::main.s code is not the pinned code in 3 files (tools/build-app, tools/sign-list, sdk-image.txt)'; then
 	ok "and the job says which code main has otherwise: $(printf '%s' "$out" | sed -n 's/.*\(::warning::[^.]*\)\..*/\1/p')"
 else
 	bad "the job does not name the three changed code files"
@@ -1094,7 +1096,7 @@ refuses "the same read from its own workflows: not ready, so a job must read the
 	python3 -I "$HERE/ready" --root "$G" --build-runner an-arm64-runner
 refuses "a job whose CODE is not what the workflows name: not ready" "is not the commit the two workflows name" \
 	python3 -I "$HERE/ready" --root "$G" --build-runner an-arm64-runner --workflows "$T/running" --code "$(printf '%040d' 0 | tr 0 c)"
-echo changed >> "$G/tools/sign-list" && (cd "$G" && git -c user.name=selftest -c user.email=selftest@example.org commit -q -a -m moved)
+mkdir -p "$G/tools" && echo changed > "$G/tools/sign-list" && (cd "$G" && git add -A && git -c user.name=selftest -c user.email=selftest@example.org commit -q -m moved)
 refuses "a checkout that is not the pinned commit: not ready" "is not the pinned commit" \
 	python3 -I "$HERE/ready" --root "$G" --build-runner an-arm64-runner --workflows "$T/running" --code "$sum"
 sed "s/^  CODE: .*/  CODE: \"$(printf '%040d' 0 | tr 0 b)\"/" "$R/.github/workflows/stop.yml" > "$R/.github/workflows/stop.new" && mv "$R/.github/workflows/stop.new" "$R/.github/workflows/stop.yml"
