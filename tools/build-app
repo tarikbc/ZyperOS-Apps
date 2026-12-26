@@ -6,8 +6,10 @@
 #
 # 1. The source. The tag is asked of the repository and must point at the
 #    entry's commit; then that one commit is fetched, over https and nothing
-#    else, with no credential and no hook. This, and the SDK's image the
-#    first time it is used, is all that comes over the network.
+#    else, with no credential and no hook. A file its sources.txt asks for
+#    is fetched where the catalog names that file itself, by its size and
+#    its SHA-256 (tools/fetch-sources). This, and the SDK's image the first
+#    time it is used, is all that comes over the network.
 # 2. The build, in the SDK's container (sdk-image.txt names it by its
 #    digest), which has no network: `zyper check --strict`, `zyper pack`,
 #    then `zyper check --strict` on the pack itself. The container gets a
@@ -161,7 +163,7 @@ fi
 # copies out of it (the names below; zyper holds the rest to its own rules
 # inside the container), nothing is a link, a device or a pipe: a link
 # would have this computer's own file read in its place.
-READ_BACK="zyper.manifest icon.png LICENSE about.txt news.txt shots"
+READ_BACK="zyper.manifest icon.png LICENSE about.txt news.txt shots sources.txt"
 # shellcheck disable=SC2086 # names, a word each
 python3 -I "$LIB" plain "$WORK/src" $READ_BACK || die "the source is refused: a pack holds files and folders alone"
 [ -f "$WORK/src/zyper.manifest" ] || die "the source has no zyper.manifest in $SUBDIR"
@@ -176,6 +178,10 @@ if [ -e "$WORK/src/build" ]; then
 	rm -rf "$WORK/src/build"
 	echo "source: its build folder is left out: the catalog builds its own"
 fi
+
+# What the app needs and its repository does not hold: files the catalog
+# names, and no other. Before the build, which has no network
+python3 -I "$HERE/fetch-sources" "$WORK/src" || exit 1
 
 # ---- 2 and 3. the build, twice ----
 

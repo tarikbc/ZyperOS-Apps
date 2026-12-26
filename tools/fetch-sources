@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: CC0-1.0
+"""The files an app's build needs that are not in its repository.
+
+    tools/fetch-sources SOURCE
+
+SOURCE is the app's folder, as tools/build-app fetched it. With no
+sources.txt in it there is nothing to do. With one, each of its lines
+(PATH SIZE SHA256 URL) must be a file that the catalog itself names in
+tools/lib/fetched.txt, word for word, and SOURCE must have the license that
+is named there. Then the file is fetched, over https, from that address and
+no other (a redirect is refused), and put at PATH once its size and its
+SHA-256 are the ones named. Anything else ends the build, and nothing is left
+half made.
+
+So an app cannot have the catalog fetch what it likes: a new file is a line
+of fetched.txt, which a maintainer adds.
+"""
+import hashlib
+import os
+import ssl
+import sys
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, 'lib'))
+import catalog  # noqa: E402
+
+LIST_MOST = 64 * 1024
+FILES_MOST = 8
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def rows(path, words):
+    with catalog.open_plain(path) as f:
+        raw = f.read(LIST_MOST + 1)
+    name = os.path.basename(path)
+    if len(raw) > LIST_MOST:
+        raise catalog.Refused('%s is over %d bytes' % (name, LIST_MOST))
+    try:
+        lines = raw.decode('ascii').split('\n')
+    except UnicodeDecodeError:
+        raise catalog.Refused('%s has a character that is not ASCII' % name)
+    found = []
+    for n, line in enumerate(lines, 1):
+        if not line.strip() or line.startswith('#'):
+            continue
+        row = line.split(' ')
+        if len(row) != words or not all(row):
+            raise catalog.Refused('%s:%d: not %d words with one space between them' % (name, n, words))
+        found.append(tuple(row))
+    if len(found) > FILES_MOST:
+        raise catalog.Refused('%s names over %d files' % (name, FILES_MOST))
+    if len({row[0] for row in found}) != len(found):
+        raise catalog.Refused('%s names a file twice' % name)
+    return found
+
+
+def allowed(path):
+    """fetched.txt's lines, by what an app's line says"""
+    files = {}
+    for name, size, sha, license_, url in rows(path, 5):
+        for p in (name, license_):
+            if p.startswith('/') or os.path.normpath(p) != p or p.split('/')[0] in ('..', '.git'):
+                raise catalog.Refused('fetched.txt: %s is no path in an app\'s folder' % p)
+        if not catalog.number(size, catalog.PACK_MOST) or not catalog.HEX64.match(sha) or not catalog.https_ok(url):
+            raise catalog.Refused('fetched.txt: the line of %s is not PATH SIZE SHA256 LICENSE URL' % name)
+        files[(name, size, sha, url)] = license_
+    return files
+
+
+def fetch(url, size):
+    """At most size + 1 bytes of url. The self-test, which has no network,
+    names a folder with the files under their sums in place of the address."""
+    local = os.environ.get('CATALOG_FETCH_FROM') if os.environ.get('CATALOG_SELFTEST') == '1' else None
+    if local:
+        with catalog.open_plain(os.path.join(local, os.path.basename(url))) as f:
+            return f.read(size + 1)
+    # No proxy, no credential, no cookie: this one address
+    web = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect,
+                                      urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+    ask = urllib.request.Request(url, headers={'User-Agent': 'zyperos-catalog'})
+    with web.open(ask, timeout=60) as answer:
+        return answer.read(size + 1)
+
+
+def put(source, path, body):
+    """The file at path under source, through no link and over nothing"""
+    folder = source
+    for part in path.split('/')[:-1]:
+        folder = os.path.join(folder, part)
+        if os.path.islink(folder) or (os.path.lexists(folder) and not os.path.isdir(folder)):
+            raise catalog.Refused('%s: %s is no folder' % (path, os.path.relpath(folder, source)))
+        os.makedirs(folder, exist_ok=True)
+    whole = os.path.join(source, path)
+    fd = os.open(whole, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, 'wb') as f:
+        f.write(body)
+
+
+def main(argv):
+    if len(argv) != 2 or argv[1].startswith('-'):
+        sys.stderr.write(__doc__)
+        return 2
+    source = os.path.realpath(argv[1])
+    asked = os.path.join(source, 'sources.txt')
+    if not os.path.lexists(asked):
+        return 0
+    try:
+        may = allowed(os.path.join(HERE, 'lib', 'fetched.txt'))
+        want = rows(asked, 4)
+        # All of the list first: nothing is fetched for a list that is refused
+        for row in want:
+            if row not in may:
+                raise catalog.Refused('sources.txt: %s is not a file the catalog fetches (tools/lib/fetched.txt has '
+                                      'them): keep it in the app\'s repository' % catalog.clean(row[0]))
+            if os.path.lexists(os.path.join(source, row[0])):
+                raise catalog.Refused('sources.txt: %s is in the source already: one or the other' % row[0])
+            if not catalog.is_plain(os.path.join(source, may[row])) or \
+                    catalog.not_plain(source, [may[row].split('/')[0]]):
+                raise catalog.Refused('sources.txt: %s needs its license in the app\'s folder, %s' % (row[0], may[row]))
+        got = []
+        for path, size, sha, url in want:
+            try:
+                body = fetch(url, int(size))
+            except (OSError, urllib.error.URLError) as e:
+                raise catalog.Refused('%s could not be fetched from %s: %s' % (path, url, catalog.clean(str(e))))
+            sum_ = hashlib.sha256(body).hexdigest()
+            if len(body) != int(size) or sum_ != sha:
+                raise catalog.Refused('%s gave another file than the catalog names (SHA-256 %s, wanted %s)' %
+                                      (url, sum_, sha))
+            got.append((path, body))
+        for path, body in got:
+            put(source, path, body)
+            print('source: %s fetched, %d bytes, the file the catalog names' % (path, len(body)))
+    except (catalog.Refused, OSError) as e:
+        catalog.die('fetch-sources', e)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

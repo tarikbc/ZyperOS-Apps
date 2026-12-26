@@ -26,7 +26,10 @@ What saves a round:
   after its yes, at the commit it reviewed. A push after the yes starts
   the decision again.
 - The build has no network. What your app needs is in its source at that
-  commit: no download in a build step, no submodule.
+  commit: no download in a build step, no submodule. A file too large for a
+  repository, such as a typeface, can come from its own project's release: a
+  line of your `sources.txt` that `tools/lib/fetched.txt` has too. Ask for that
+  line in a pull request of its own.
 - The same source must make the same pack twice. A date, a random number or
   a path of your computer compiled in makes two packs, and is refused.
 

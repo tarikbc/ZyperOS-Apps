@@ -19,6 +19,8 @@
 #  1. An entry: its fields, a pull request's diff (an app, an app leaving,
 #     the catalog's own files, and the mix that is refused).
 #  2. `zyper check --strict` on the source, on this computer.
+#     A file from elsewhere: only one the catalog names, by its size, its
+#     sum and its license.
 #  3. The pack, built twice in a container and compared. The SDK's own image
 #     is not built yet, so this takes a compiler for the handhelds where it
 #     finds one: the image and the volume ZyperOS's own images are built
@@ -223,6 +225,52 @@ for f in $taken; do
 	done
 done
 [ -n "$taken" ] && [ -z "$short" ] && ok "the image takes every header that its files of the firmware name" || bad "sdk/Dockerfile leaves out:$short"
+
+# A file that is not in the app's repository (tools/fetch-sources): fetched
+# only when the catalog names it. No network here: the files come from a
+# folder, and the list is one of this run's own beside a copy of the tool
+mkdir -p "$T/ft" "$T/far" && cp -R "$HERE/fetch-sources" "$HERE/lib" "$T/ft/"
+printf 'the face' > "$T/far/a.otf"
+sum=$(python3 -I -c 'import hashlib; print(hashlib.sha256(b"the face").hexdigest())')
+F="data/a.otf 8 $sum https://example.com/v1/a.otf"
+echo "data/a.otf 8 $sum licenses/OFL.txt https://example.com/v1/a.otf" > "$T/ft/lib/fetched.txt"
+src() { # LINE: an app's folder whose sources.txt has LINE
+	rm -rf "$T/fs" && mkdir -p "$T/fs/licenses" && echo "the license" > "$T/fs/licenses/OFL.txt"
+	printf '# note\n%s\n' "$1" > "$T/fs/sources.txt"
+}
+get() { CATALOG_FETCH_FROM=$T/far python3 -I "$T/ft/fetch-sources" "$T/fs"; }
+src "$F"
+passes "a file the catalog names: fetched, held to its size and its sum" get
+[ "$(cat "$T/fs/data/a.otf" 2> /dev/null)" = "the face" ] || bad "the file that was fetched is not in its place"
+refuses "the same file, in the source already" "is in the source already" get
+src "$F" && rm "$T/fs/licenses/OFL.txt"
+refuses "a file without its license beside it" "needs its license" get
+src "$F" && rm "$T/fs/licenses/OFL.txt" && ln -s "$T/far/a.otf" "$T/fs/licenses/OFL.txt"
+refuses "a license that is a link" "needs its license" get
+for line in "data/b.otf 8 $sum https://example.com/v1/a.otf" "data/a.otf 8 $sum https://example.org/v1/a.otf" \
+	"data/a.otf 9 $sum https://example.com/v1/a.otf" "../a.otf 8 $sum https://example.com/v1/a.otf"; do
+	src "$line"
+	refuses "a file the catalog does not name (${line%% *}, ${line##* })" "is not a file the catalog fetches" get
+done
+mkdir -p "$T/elsewhere" && src "$F" && ln -s "$T/elsewhere" "$T/fs/data"
+refuses "a folder in its way that is a link" "is no folder" get
+[ -z "$(ls "$T/elsewhere")" ] || bad "a file was put through the link"
+printf 'the fake' > "$T/far/a.otf" && src "$F"
+refuses "another file at that address, of the same size" "gave another file" get
+[ -e "$T/fs/data" ] && bad "a file that is another was put in its place" || ok "and nothing of it is left"
+rm "$T/far/a.otf" && src "$F"
+refuses "a file that is not there any more" "could not be fetched" get
+rm "$T/fs/sources.txt"
+passes "a source with no sources.txt: nothing to do" get
+# Books, whose two faces the catalog's own list is for: its lines are the
+# list's, and its license is there. So all that is missing is the network
+if [ -f "$FW/apps/reader/sources.txt" ]; then
+	mkdir -p "$T/books" && cp -RP "$FW/apps/reader/sources.txt" "$FW/apps/reader/licenses" "$T/books/"
+	refuses "Books' two faces are the catalog's list, with their license: they stop at the network alone" "could not be fetched" \
+		env CATALOG_FETCH_FROM="$T/far" python3 -I "$HERE/fetch-sources" "$T/books"
+	[ "$(grep -vc '^#' "$FW/apps/reader/sources.txt")" = "$(grep -vc '^#' "$HERE/lib/fetched.txt")" ] &&
+		ok "and the list has no line that no app asks for" || bad "tools/lib/fetched.txt and Books' sources.txt have another number of files"
+fi
 
 # ---- 3 ----
 part "3. the pack"

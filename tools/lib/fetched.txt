@@ -1,0 +1,11 @@
+# The files the catalog fetches for an app's build, beside the app's own
+# source: each one is named here, and no other is fetched (tools/fetch-sources).
+# An app asks for one with the same path, size, sum and address in its
+# sources.txt, and has the license named here in its own folder.
+#
+#     PATH SIZE SHA256 LICENSE URL
+#
+# Noto Sans JP and Noto Sans SC, Regular, from the Noto CJK project at its
+# release Sans2.004: SIL Open Font License 1.1.
+data/faces/NotoSansJP-Regular.otf 4533028 dff723ba59d57d136764a04b9b2d03205544f7cd785a711442d6d2d085ac5073 licenses/OFL-NotoSansCJK.txt https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/SubsetOTF/JP/NotoSansJP-Regular.otf
+data/faces/NotoSansSC-Regular.otf 8331336 faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9 licenses/OFL-NotoSansCJK.txt https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf
