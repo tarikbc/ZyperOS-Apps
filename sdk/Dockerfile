@@ -87,7 +87,7 @@ RUN set -eu; \
     cd /tmp/zyperos; \
     cp -R sdk /opt/zyperos/sdk; \
     cp -R design/fonts /opt/zyperos/design/fonts; \
-    cp src/zypack.c src/zypack.h /opt/zyperos/src/; \
+    cp src/zypack.c src/zypack.h src/cardown.h src/cardruns.h /opt/zyperos/src/; \
     cp tools/zypack-check.c /opt/zyperos/tools/; \
     cp LICENSE NOTICE /opt/zyperos/; \
     echo "$FIRMWARE_COMMIT" > /opt/zyperos/COMMIT; \

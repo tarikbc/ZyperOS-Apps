@@ -184,6 +184,12 @@ def lines_of(path, most=FILE_MAX):
 
 # ---- an entry: apps/<id>/app.txt ---------------------------------------------
 
+# Ids that are ZyperOS's own and no app of the store's: Limit Test
+# (tools/limit-test/ in the firmware) fills the handheld on purpose and is on a
+# test card alone. read_entry refuses them, so every tool that reads an entry
+# does, and so does the list.
+OURS = ('limit-test',)
+
 ENTRY_KEYS = ('id', 'source', 'tag', 'commit', 'subdir', 'tested', 'board', 'allow')
 # PLANNED, not read yet: `keys <file>`, a file of the source with the buttons
 # to press while the app is started and its pictures are taken, for an app
@@ -274,6 +280,9 @@ def read_entry(path):
             raise Refused('%s: it has no %s line' % (path, key))
     if not id_ok(entry['id']):
         raise Refused('%s: "%s" is no id: 3 to 32 lower case letters, digits and dashes, the first a letter'
+                      % (path, entry['id']))
+    if entry['id'] in OURS:
+        raise Refused('%s: "%s" is ZyperOS\'s own test app: it is on test cards and never in the store'
                       % (path, entry['id']))
     why = source_ok(entry['source'])
     if why:

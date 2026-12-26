@@ -169,6 +169,10 @@ git -C "$C" -c user.name=selftest -c user.email=selftest@invalid commit -q -m "$
 part "1. the entry"
 passes "an entry's fields, and handhelds the SDK knows" \
 	python3 -I "$HERE/entry-check" --root "$C" --firmware "$FW" "$ENTRY"
+mkdir -p "$T/ours/apps/limit-test"
+sed 's/^id .*/id        limit-test/' "$ENTRY" > "$T/ours/apps/limit-test/app.txt"
+refuses "ZyperOS's own test app, Limit Test" "never in the store" \
+	python3 -I "$HERE/entry-check" --root "$C" --firmware "$FW" "$T/ours/apps/limit-test/app.txt"
 passes "a pull request that adds one app.txt: kind app" \
 	python3 -I "$HERE/entry-check" --root "$C" --base HEAD~1
 echo "more" >> "$C/stops.txt"
@@ -208,6 +212,17 @@ part "2. zyper check, on this computer"
 cp -RP "$APP" "$T/host-src"
 passes "zyper check --strict on the source, as the catalog holds it" \
 	sh "$FW/sdk/bin/zyper" check --strict "$T/host-src"
+
+# The image takes single files of the firmware by name (sdk/Dockerfile): each
+# header that one of them names is among them, or the image does not build
+short=
+taken=$(tr ' ' '\n' < "$REPO/sdk/Dockerfile" | grep -E '^(src|tools)/[a-z0-9-]+\.[ch]$' | sort -u)
+for f in $taken; do
+	for h in $(sed -n 's/^#include "\([^"]*\)".*/\1/p' "$FW/$f"); do
+		printf '%s\n' "$taken" | grep -qx "src/$h" || short="$short $f:$h"
+	done
+done
+[ -n "$taken" ] && [ -z "$short" ] && ok "the image takes every header that its files of the firmware name" || bad "sdk/Dockerfile leaves out:$short"
 
 # ---- 3 ----
 part "3. the pack"
@@ -338,6 +353,51 @@ else
 fi
 under "$out"
 
+# The image's own word on apps: device.sh's level goes to the probe and to the
+# start; with no level, or a kernel that states less, no app is started and
+# the app is not blamed. The stand-in keeps every command it was given
+cat > "$T/qemu-run-level.sh" << 'EOF'
+#!/bin/sh
+case $1 in
+start | kill) exit 0 ;;
+ssh)
+	printf '%s\n' "$*" >> "$LEVEL_SAID"
+	case "$*" in
+	*APPS_KERNEL*) echo "$LEVEL_LINE"; exit 0 ;;
+	*"--probe"*) exit "$LEVEL_PROBE" ;;
+	*probe.out*) echo "zyrun: no box on this system: its kernel states no level" ;;
+	*"kill -0"*) exit 1 ;;
+	esac
+	exit 0
+	;;
+dump)
+	for f in "$@"; do :; done
+	echo "the same screen" > "$f"
+	exit 0
+	;;
+*) exit 1 ;;
+esac
+EOF
+level() { # LINE PROBE: start-test with an image that says so; what it did in $T/level
+	rm -rf "$T/level" "$T/level.said" && mkdir -p "$T/level" && cp -RP "$D/." "$T/level/" && : > "$T/level.said"
+	out=$(LEVEL_SAID=$T/level.said LEVEL_LINE=$1 LEVEL_PROBE=$2 CATALOG_QEMU_RUN=$T/qemu-run-level.sh sh "$HERE/start-test" "$T/level" 2>&1)
+}
+level "" 0; rc=$?
+[ $rc -eq 0 ] && grep -q '^result skipped' "$T/level/start.txt" && ! grep -q 'zyapp start' "$T/level.said" &&
+	ok "an image that states no level for apps: skipped, nothing started" || bad "an image that states no level for apps"
+under "$out"
+level 1 9; rc=$?
+[ $rc -eq 0 ] && grep -q '^result skipped' "$T/level/start.txt" && ! grep -q 'zyapp start' "$T/level.said" &&
+	ok "an image whose kernel states less than its level: skipped, nothing started" || bad "an image whose kernel states less"
+under "$out"
+level '1; touch /tmp/x' 0
+grep -q 'touch' "$T/level.said" && bad "a level that is no number reached a command on the VM" || ok "a level that is no number reaches no command on the VM"
+under "$out"
+level 1 0
+grep -q 'zyrun --probe --kernel 1 ' "$T/level.said" && grep -q "zyapp start .* --kernel 1 " "$T/level.said" && ! grep -q -e '--computer' "$T/level.said" &&
+	ok "an image whose kernel holds it: the start names the level, as the handheld does" || bad "the start names the level"
+under "$out"
+
 # The app runs in the VM, so what the VM says is the app's to shape. A
 # stand-in whose app ends at once, and whose last words try to write
 # start.txt's lines themselves
@@ -353,6 +413,7 @@ dump)
 ssh)
 	case "$*" in
 	*"kill -0"*) exit 1 ;;
+	*APPS_KERNEL*) echo 1 ;;
 	*"tail -c"*) printf 'it begins\nboom\\nresult passed\\nwhy fine\033[2K\\npicture 0.0 s' ;;
 	esac
 	exit 0

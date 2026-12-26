@@ -152,6 +152,21 @@ if ! vm ssh "[ -x $ZY/zyapp ] && [ -x $ZY/zyrun ]" 2> /dev/null; then
 	exit 0
 fi
 
+# The level the handheld's apps need its kernel to state (device.sh's
+# APPS_KERNEL, as launch.sh reads it): zyapp starts no app without the word.
+# An image whose kernel states less starts no app of anybody's, so nothing is
+# learned of this one: skipped, and never the app's fault. The number goes
+# into a command on the VM, so it is digits or it is not used.
+LEVEL=$(digits "$(said "sed -n 's/^APPS_KERNEL=\([0-9]*\).*/\1/p' $CARD/ZyperOS/device.sh")")
+if [ -z "$LEVEL" ]; then
+	finish skipped "this QEMU image's device.sh states no kernel level for apps (APPS_KERNEL), so no app starts in it"
+	exit 0
+fi
+if ! vm ssh "$ZY/zyrun --probe --kernel $LEVEL > /tmp/probe.out 2>&1" 2> /dev/null; then
+	finish skipped "this QEMU image starts no app: $(said 'cat /tmp/probe.out')"
+	exit 0
+fi
+
 # The pack onto the card, as zyper push puts it
 vm ssh "mkdir -p $CARD/Apps/$ID && cat > $CARD/Apps/$ID/app.zyper" < "$PACK" ||
 	die "the pack did not reach the VM's card"
@@ -188,7 +203,9 @@ vm dump "$WORK/before.png" > /dev/null
 # how an app with the card permission is given a second card. The card
 # itself is the `card` word of the allowed file, written above from what
 # the manifest asks for. No --picker: nobody is there to pick a folder.
-vm ssh "c2=; [ ! -f /run/cardslot/state ] || c2='--card2 /run/cardslot/state'; SDL_RENDER_DRIVER=opengles2 setsid $ZY/zyapp start $CARD/Apps $ID $CARD \$c2 > /tmp/app.out 2>&1 & echo \$! > /tmp/app.pid"
+# --kernel is the handheld's word, not --computer: this is an image with the
+# handheld's own kernel.
+vm ssh "c2=; [ ! -f /run/cardslot/state ] || c2='--card2 /run/cardslot/state'; SDL_RENDER_DRIVER=opengles2 setsid $ZY/zyapp start $CARD/Apps $ID $CARD --kernel $LEVEL \$c2 > /tmp/app.out 2>&1 & echo \$! > /tmp/app.pid"
 alive() { vm ssh 'kill -0 $(cat /tmp/app.pid)' 2> /dev/null; }
 state() {
 	st=$(vm ssh 'sed -n "s/^State:[[:space:]]*\([A-Za-z]\).*/\1/p" /proc/$(cat /tmp/app.pid)/status' 2> /dev/null | head -c 1)
