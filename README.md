@@ -267,8 +267,8 @@ Once, when this repository goes up:
    toolchain file of a ZyperOS release with its SHA-256. That file's name
    ends with the CPU it runs on, and apps are built on that CPU. For a
    `linux-aarch64` file, set the repository variable `CATALOG_BUILD_RUNNER`
-   to the label of an arm64 runner (look up which arm64 runners GitHub
-   gives this repository, and under which label, then); for a
+   to `ubuntu-24.04-arm`, GitHub's own arm64 runner (never a runner of
+   your own: a pull request's code is built on it); for a
    `linux-x86_64` file, leave it unset. Then run the workflow "SDK image",
    and put the digest it prints in `sdk-image.txt` by pull request.
 5. For the first list only, set the repository variable

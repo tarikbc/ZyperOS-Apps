@@ -1,6 +1,6 @@
 # The container every app is built in, and what it is made from. Each value
-# below is a PLACEHOLDER until its line here says otherwise: tools/ready
-# names the ones that are, and nothing is built for the store, signed or
+# below that is all zeros is a PLACEHOLDER: tools/ready names the ones that
+# are, and nothing is built for the store, signed or
 # published while one is left.
 #
 # image     The SDK's image, by its digest, never by a tag: the same digest
@@ -21,7 +21,8 @@
 #           on the firmware's main.
 # base      The Debian image the SDK's image starts from, by its digest. Its
 #           glibc must be at least the toolchain file's (its README.txt says
-#           which). PLACEHOLDER: sdk-image.yml refuses to build on it.
+#           which). This one is debian:bookworm-slim of 2026-12-18, glibc
+#           2.36, which is what the toolchain file asks for.
 # toolchain, toolchain-sha256
 #           The handhelds' own C toolchain, as a ZyperOS release carries it:
 #           the address of zyperos-sdk-toolchain-<version>-linux-<cpu>.tar.xz
@@ -37,14 +38,13 @@
 #           two things, and tools/ready refuses while neither is so: this
 #           line names a linux-x86_64 file, and the jobs run where they run
 #           by default; or it names a linux-aarch64 file, and the
-#           repository variable CATALOG_BUILD_RUNNER names an arm64 runner
-#           (which arm64 runners GitHub gives a public repository, and
-#           under which label, is to be looked up when this is set up: none
-#           is written here as a fact).
+#           repository variable CATALOG_BUILD_RUNNER names an arm64 runner.
+#           GitHub's own for a public repository is ubuntu-24.04-arm. Only
+#           a runner GitHub hosts: a pull request's code is built on it.
 #
 # A new SDK is new lines here, by pull request, like any other change.
 image ghcr.io/tarikbc/zyperos-apps-sdk@sha256:0000000000000000000000000000000000000000000000000000000000000000
 firmware 0000000000000000000000000000000000000000
-base debian@sha256:0000000000000000000000000000000000000000000000000000000000000000
+base debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 toolchain https://github.com/tarikbc/ZyperOS/releases/download/v0.0.0/zyperos-sdk-toolchain-0.0.0-linux-aarch64.tar.xz
 toolchain-sha256 0000000000000000000000000000000000000000000000000000000000000000

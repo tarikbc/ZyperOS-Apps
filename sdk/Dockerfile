@@ -60,7 +60,8 @@ ARG TOOLCHAIN_SHA256=
 ARG STAND_IN=no
 
 # The tools `zyper` asks for (a C compiler, make, pkg-config, python3), and
-# SDL2 and SDL2_ttf for the image's own CPU, for pictures of an app. For the
+# SDL2, SDL2_ttf and libcurl for the image's own CPU, for pictures of an app
+# (libcurl for one that asks for the internet and uses it). For the
 # stand-in alone: Debian's compiler for aarch64 with arm64's SDL2, and
 # Debian's squashfs-tools.
 RUN set -eu; \
@@ -74,7 +75,7 @@ RUN set -eu; \
     fi; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates curl git make gcc libc6-dev pkg-config python3 xz-utils \
-        libsdl2-dev libsdl2-ttf-dev $extra; \
+        libsdl2-dev libsdl2-ttf-dev libcurl4-openssl-dev $extra; \
     rm -rf /var/lib/apt/lists/*
 
 # ZyperOS at one commit, and of it only what zyper needs

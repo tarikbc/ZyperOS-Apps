@@ -140,8 +140,8 @@ G0="git -c user.name=selftest -c user.email=selftest@invalid"
 # The example as a maker's repository would hold it: a repository of this
 # run's own, the folder where the entry's subdir says, the entry's tag on it
 U=$T/upstream
-SUBDIR=$(sed -n 's/^subdir  *//p' "$REPO/apps/$ID/app.txt")
-TAG=$(sed -n 's/^tag  *//p' "$REPO/apps/$ID/app.txt")
+SUBDIR=sdk/examples/$ID
+TAG=v0.0.0
 mkdir -p "$U/$(dirname "$SUBDIR")"
 cp -RP "$APP" "$U/$SUBDIR"
 # And with what a maker may have left in it: a build folder, with a program
@@ -162,8 +162,16 @@ cp "$REPO/stops.txt" "$REPO/left.txt" "$REPO/sdk-image.txt" "$C/"
 git -C "$C" init -q -b main
 git -C "$C" -c user.name=selftest -c user.email=selftest@invalid add -A > /dev/null
 git -C "$C" -c user.name=selftest -c user.email=selftest@invalid commit -q -m "an empty catalog"
-sed "s/^commit .*/commit    $COMMIT/" "$REPO/apps/$ID/app.txt" > "$C/apps/$ID/app.txt"
 ENTRY=$C/apps/$ID/app.txt
+cat > "$ENTRY" << EOF
+id        $ID
+source    https://github.com/tarikbc/ZyperOS
+tag       $TAG
+commit    $COMMIT
+subdir    $SUBDIR
+tested    pixel2
+EOF
+cp "$ENTRY" "$T/entry.txt"
 git -C "$C" -c user.name=selftest -c user.email=selftest@invalid add -A > /dev/null
 git -C "$C" -c user.name=selftest -c user.email=selftest@invalid commit -q -m "$ID"
 
@@ -665,18 +673,26 @@ grep -q "^left $ID\$" "$T/list3/apps-1.txt" 2> /dev/null && ok "left $ID" || bad
 
 # ---- 11 ----
 part "11. is the catalog set up, and the status checks"
-out=$(python3 -I "$HERE/ready" --root "$REPO" 2>&1)
+# The repository with sdk-image.txt as it was before its values were known:
+# each one all zeros
+Z=$T/no-values
+mkdir -p "$Z"
+cp -R "$REPO/rulesets" "$REPO/.github" "$Z/"
+zeros=$(printf '%064d' 0)
+sed -e "s/^\\(image .*@sha256:\\)[0-9a-f]*\$/\\1$zeros/" -e "s/^\\(base .*@sha256:\\)[0-9a-f]*\$/\\1$zeros/" \
+	-e "s/^firmware .*/firmware $(printf '%040d' 0)/" -e "s/^toolchain-sha256 .*/toolchain-sha256 $zeros/" "$REPO/sdk-image.txt" > "$Z/sdk-image.txt"
+out=$(python3 -I "$HERE/ready" --root "$Z" 2>&1)
 if [ $? -eq 1 ] && ! printf '%s' "$out" | grep -q 'has no integration id yet' &&
 	printf '%s' "$out" | grep -q 'sdk-image.txt: image is still the placeholder'; then
-	ok "this repository as it is: not ready, the image's placeholder named; the Board's app is in its ruleset"
+	ok "this repository with no value in sdk-image.txt: not ready, the image's placeholder named; the Board's app is in its ruleset"
 else
-	bad "this repository as it is: not ready for the image alone"
+	bad "this repository with no value in sdk-image.txt: not ready for the image alone"
 fi
 under "$out"
 R=$T/set-up
 mkdir -p "$R/rulesets" "$R/.github"
 sed -e "s/sha256:0\{64\}/sha256:$(printf '%064d' 0 | tr 0 a)/" -e "s/^firmware 0\{40\}/firmware $COMMIT/" \
-	-e "s/^toolchain-sha256 0\{64\}/toolchain-sha256 $(printf '%064d' 0 | tr 0 e)/" "$REPO/sdk-image.txt" > "$R/sdk-image.txt"
+	-e "s/^toolchain-sha256 0\{64\}/toolchain-sha256 $(printf '%064d' 0 | tr 0 e)/" "$Z/sdk-image.txt" > "$R/sdk-image.txt"
 cp "$REPO/rulesets/main.json" "$R/rulesets/main.json"
 cp "$REPO/.github/CODEOWNERS" "$R/.github/CODEOWNERS"
 # The pin, with a commit named in the two workflows (part 13 has its rules)
@@ -1021,11 +1037,13 @@ mkdir -p "$P/code" "$P/main"
 for d in code main; do
 	(cd "$REPO" && git ls-files | while IFS= read -r f; do mkdir -p "$P/$d/$(dirname "$f")" && cp "$f" "$P/$d/$f"; done)
 done
+# An entry that the pinned commit had and main has, whatever the catalog lists
+for d in code main; do mkdir -p "$P/$d/apps/$ID" && cp "$T/entry.txt" "$P/$d/apps/$ID/app.txt"; done
 # On main since the pin: the signer and a build tool changed, a new entry, a stop
 echo 'echo "the key is $CATALOG_SIGNING_KEY"' >> "$P/main/tools/sign-list"
 echo 'echo changed' >> "$P/main/tools/build-app"
 echo 'firmware 1111111111111111111111111111111111111111' >> "$P/main/sdk-image.txt"
-mkdir "$P/main/apps/new-app" && cp "$REPO/apps/hello-buttons/app.txt" "$P/main/apps/new-app/app.txt"
+sed -i.old "s/^id .*/id        new-app/" "$T/entry.txt" && mkdir "$P/main/apps/new-app" && cp "$T/entry.txt" "$P/main/apps/new-app/app.txt"
 echo "stop hello-buttons 1 a test of the pin" >> "$P/main/stops.txt"
 out=$(python3 -I "$HERE/take-data" "$P/main" "$P/code" 2>&1); rc=$?
 if [ $rc -eq 0 ] && cmp -s "$REPO/tools/sign-list" "$P/code/tools/sign-list"; then

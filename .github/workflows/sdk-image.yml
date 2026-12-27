@@ -11,9 +11,8 @@
 # and the image is built on that CPU. So this runs on the runner the
 # repository variable CATALOG_BUILD_RUNNER names, and on ubuntu-24.04
 # (x86_64) with none. The file made so far is linux-aarch64: for it the
-# variable must name an arm64 runner. Which arm64 runners GitHub gives a
-# public repository, and under which label, is looked up when this is set
-# up; the Dockerfile stops when the runner's CPU is not the file's.
+# variable must name an arm64 runner, GitHub's own ubuntu-24.04-arm; the
+# Dockerfile stops when the runner's CPU is not the file's.
 #
 # Started by hand with "stand-in" ticked, it builds the fallback image
 # (Debian's compiler, no toolchain file) under another name, :stand-in, for
