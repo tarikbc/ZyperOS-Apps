@@ -320,3 +320,9 @@ for the run and no network: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 The catalog's own files are under [CC0 1.0](LICENSE): do what you like with
 them. Each app is under its own license, which its entry's source says.
+
+The image the apps are built in (`sdk/Dockerfile`) carries software of
+others, each under its own license, the GPL among them: Debian's packages
+(`/usr/share/doc`) and the handhelds' C toolchain, whose license texts are
+in its folder in the image (`/opt/zyper-toolchain/licenses`) and whose
+sources are in the ZyperOS release the toolchain file comes from.

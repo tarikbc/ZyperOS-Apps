@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: CC0-1.0
 # The SDK's image: where the catalog builds every app, and where a maker can
 # build one to get the same bytes. .github/workflows/sdk-image.yml builds
 # it from the lines of sdk-image.txt and prints its digest, which

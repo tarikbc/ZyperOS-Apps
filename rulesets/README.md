@@ -3,13 +3,11 @@
 `main.json` is the ruleset of the branch `main`, in the form GitHub exports
 and imports (Settings, Rules, Rulesets, Import a ruleset).
 
-**It is not usable as it is, on purpose.** `board/decision` is required from
-integration `0`, which is no app: imported like that, the status can never
-be met and nothing merges. Put the ZyperOS Board's GitHub App's id there
-first (its number is on the app's own settings page). Until that is done
-`tools/ready` refuses, and with it every job that builds for the store,
-signs or publishes: a catalog whose approval anyone could post is worse
-than one that publishes nothing.
+`board/decision` is required from integration `6370255`, the ZyperOS Board's
+own GitHub App (its number is on the app's settings page). With no app
+named there, anyone who can post a status could approve an app, so
+`tools/ready` refuses a file with `0` or none, and with it every job that
+builds for the store, signs or publishes.
 
 | Rule | Why |
 |---|---|
@@ -69,13 +67,13 @@ the pull request open, into `main`, still at the commit reviewed, one entry
 changed by a list that is whole, and `checks` green as a commit status by
 GitHub Actions' own account, linked to the run whose report it reads.
 
-## To set by hand, after the import
+## To look at, after the import
 
-- **The Board's app's id** in `board/decision`, as above, before the import.
-- **The Board's GitHub App on the bypass list.** It writes `stops.txt`,
+The bypass list on GitHub must show both of the file's bypasses. Add one
+that the import left out.
+
+- **The Board's GitHub App** (`actor_id` 6370255). It writes `stops.txt`,
   `left.txt` and an entry's `board` line straight to `main`: a stop waits for
   no pull request.
-
-The one bypass in the file is the repository's admin role (`actor_id` 5):
-the owner cannot review a pull request of his own, so his own change to the
-catalog merges by it.
+- **The repository's admin role** (`actor_id` 5). The owner cannot review
+  their own pull request, so their own change to the catalog merges by it.
