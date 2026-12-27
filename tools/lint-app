@@ -11,7 +11,7 @@ src/, its programs in device/, its manifest and its pack.
 |---|---|
 | paths | A string in the source that starts with /mnt/, /sys/, /proc/ or /dev/: an app reads and writes only the folders zy_dir gives. `zyper check` warns of it; here it is refused. |
 | network | A network call with no `asks internet` in the manifest: in the source, a call of socket, connect, getaddrinfo and their like, of a curl_ function, or an #include of their headers; in the built programs, the same names among what they import, or libcurl among their libraries. |
-| process | Another program started, in the source or among the imports (fork, the exec family, system, popen, posix_spawn), unless the entry has `allow process-start`. |
+| process | Another program started, in the source or among the imports (fork, the exec family, system, popen, posix_spawn), unless the entry has `allow process-start`. In the source's top folder `check`, its own tests, it is a note. |
 | license | A `license` that is not on the SDK's list of open ones (sdk/licenses.txt, with --firmware), no LICENSE file, or a LICENSE that is plainly another license's text. |
 | size | A pack over 100 MB. |
 | source | A manifest whose `source` is not the repository the entry builds from. |
@@ -182,7 +182,13 @@ def main():
                 note('process', where, 'it has assembly, which can make a system call that no name here tells of')
             m = exec_call.search(line)
             if m and not may_start:
-                refuse('process', where, 'it calls %s(): an app starts no other program' % m.group(1))
+                # check/ is the maker's own tests for a computer. zyper builds
+                # none of it, and a program that did take it in imports the
+                # call by its name, which is refused below
+                if rel.startswith('check' + os.sep):
+                    note('process', where, 'it calls %s(), in the source\'s own checks' % m.group(1))
+                else:
+                    refuse('process', where, 'it calls %s(): an app starts no other program' % m.group(1))
 
     # A program the source brings ready made was built by nobody here, and an
     # app can open one from its data folder as a library while it runs

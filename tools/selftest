@@ -386,6 +386,7 @@ under "$out"
 # brings ready made, assembly, and a program that names nothing it imports
 mkdir -p "$T/notes" && cp -RP "$D/." "$T/notes/" && mkdir -p "$T/notes/src/data" "$T/notes/device/bin/aarch64"
 printf '\177ELF and the rest of a library' > "$T/notes/src/data/plugin.bin"
+mkdir -p "$T/notes/src/check" && echo 'int main(void) { return system("true"); }' > "$T/notes/src/check/own-check.c"
 printf '/* asm("nop") in a comment is none */\nint asmr = 1;\nvoid quiet(void) { __asm__ volatile("svc #0"); }\n' > "$T/notes/src/quiet.c"
 python3 -I - "$T/notes/device/bin/aarch64/bare" << 'EOF'
 import struct, sys
@@ -396,8 +397,9 @@ EOF
 out=$(python3 -I "$HERE/lint-app" --firmware "$FW" --out "$T/notes.txt" "$ENTRY" "$T/notes" 2>&1)
 if [ $? -eq 0 ] && grep -q '^note: program: data/plugin.bin: it is a program or a library that came ready made' "$T/notes.txt" &&
 	grep -q '^note: process: quiet.c:3: it has assembly' "$T/notes.txt" && [ "$(grep -c 'it has assembly' "$T/notes.txt")" = 1 ] &&
+	grep -q '^note: process: check/own-check.c:1: it calls system()' "$T/notes.txt" &&
 	grep -q '^note: program: .*bare: it names nothing that it imports' "$T/notes.txt"; then
-	ok "a ready-made library in data/, assembly, and a program with no import: a note for each, none refused"
+	ok "a ready-made library in data/, assembly, a program with no import, and the source's own checks starting one: a note for each, none refused"
 else
 	bad "a ready-made library in data/, assembly, and a program with no import"
 fi

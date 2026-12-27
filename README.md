@@ -111,7 +111,7 @@ network.
 | Files from elsewhere | A file in the source's `sources.txt` is fetched only when `tools/lib/fetched.txt` names it, held to its size and SHA-256, with its license in the app's folder. | `tools/fetch-sources` |
 | Build | From that commit, in the SDK's container, with no network, twice: both packs must be the same bytes. | `tools/build-app` |
 | Manifest, icon, pictures, program | `zyper check --strict`, on the source and on the pack. A build number higher than the one in the store. | `tools/build-app` |
-| Lint | No path outside the SDK's folders. No network call without `asks internet`. No other program started. An open license with its text. A pack of 100 MB at most. | `tools/lint-app` |
+| Lint | No path outside the SDK's folders. No network call without `asks internet`. No other program started (a maker's own tests in `check/` may: they are in no pack). An open license with its text. A pack of 100 MB at most. | `tools/lint-app` |
 | Start | In a ZyperOS release's QEMU image, in the box: a first picture within 20 s, pause and resume answered, quit within 2 s, memory under the manifest's `memory` line (256 MB with none). | `tools/start-test` |
 | Pictures of it | At 4:3, 16:9 and 1:1, from the build for a computer. | `tools/shots` |
 
