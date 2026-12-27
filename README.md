@@ -1,5 +1,10 @@
 # ZyperOS apps
 
+> **Opening soon.** This is the catalog of apps for ZyperOS, and it opens
+> with ZyperOS 1.1.3. Until then no app is published from here, and pull
+> requests wait until that day. Want to start now? The SDK's guide in the
+> ZyperOS repository shows how to make your first app.
+
 The catalog of apps and games made for [ZyperOS](https://github.com/tarikbc/ZyperOS):
 what the store on a handheld lists, and where a maker sends an app.
 
