@@ -172,7 +172,8 @@ vm ssh "mkdir -p $CARD/Apps/$ID && cat > $CARD/Apps/$ID/app.zyper" < "$PACK" ||
 	die "the pack did not reach the VM's card"
 if ! vm ssh "$ZY/zyapp extract $CARD/Apps/$ID/app.zyper $CARD/Apps/$ID" > "$WORK/extract.log" 2>&1; then
 	why=$(python3 -I "$LIB" last-line "$WORK/extract.log")
-	case $why in
+	# Without the pack's path, which has the app's own id in it
+	case $(printf '%s\n' "$why" | sed "s|$CARD/Apps/$ID||g") in
 	*loop* | *squashfs* | *"No such device"* | *"not supported"*)
 		finish skipped "this QEMU image's kernel does not mount a pack ($why); the start is tried from the first release whose image does"
 		exit 0

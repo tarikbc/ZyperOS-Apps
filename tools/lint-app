@@ -157,6 +157,7 @@ def main():
     exec_call = re.compile(r'(?<![A-Za-z0-9_.>])(%s)\s*\(' % '|'.join(EXEC_CALLS))
     include = re.compile(r'^\s*#\s*include\s*[<"](%s)[>"]' % '|'.join(re.escape(h) for h in NET_HEADERS))
     path_in = re.compile(r'"/(mnt|sys|proc|dev)/[^"]*"?')
+    assembly = re.compile(r'(?<![A-Za-z0-9_])(asm|__asm|__asm__)(?![A-Za-z0-9_])')
     count = 0
     for rel, path in source_files(src):
         count += 1
@@ -177,9 +178,25 @@ def main():
             if m and not internet:
                 refuse('network', where, 'it calls %s(), and the manifest has no `asks internet`' % m.group(1))
             names_card = names_card or bool(re.search(r'\bZY_DIR_CARD2?\b', line))
+            if assembly.search(line):
+                note('process', where, 'it has assembly, which can make a system call that no name here tells of')
             m = exec_call.search(line)
             if m and not may_start:
                 refuse('process', where, 'it calls %s(): an app starts no other program' % m.group(1))
+
+    # A program the source brings ready made was built by nobody here, and an
+    # app can open one from its data folder as a library while it runs
+    for folder, dirs, files in os.walk(src):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(folder, name)
+            if not catalog.is_plain(path):
+                continue
+            with catalog.open_plain(path) as f:
+                magic = f.read(4)
+            if magic == b'\x7fELF':
+                note('program', os.path.relpath(path, src), 'it is a program or a library that came ready made with '
+                     'the source: the catalog did not build it')
 
     # The built programs: what they ask the loader for
     device = os.path.join(a.built, 'device')
@@ -196,6 +213,8 @@ def main():
                 continue
             programs += 1
             names, needed = got
+            if not names:
+                note('program', rel, 'it names nothing that it imports, so what it calls is not known')
             if not internet:
                 for name_ in sorted(n for n in names if n in NET_CALLS or n.startswith('curl_')):
                     refuse('network', rel, 'it imports %s, and the manifest has no `asks internet`' % name_)

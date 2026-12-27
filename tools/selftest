@@ -382,6 +382,26 @@ else
 	bad "a source with a socket, a card path and system()"
 fi
 under "$out"
+# What the lint cannot refuse and a reviewer has to know: a program the source
+# brings ready made, assembly, and a program that names nothing it imports
+mkdir -p "$T/notes" && cp -RP "$D/." "$T/notes/" && mkdir -p "$T/notes/src/data" "$T/notes/device/bin/aarch64"
+printf '\177ELF and the rest of a library' > "$T/notes/src/data/plugin.bin"
+printf '/* asm("nop") in a comment is none */\nint asmr = 1;\nvoid quiet(void) { __asm__ volatile("svc #0"); }\n' > "$T/notes/src/quiet.c"
+python3 -I - "$T/notes/device/bin/aarch64/bare" << 'EOF'
+import struct, sys
+# An ELF of 64 bits for the handhelds' CPU with no section: it names no import
+with open(sys.argv[1], 'wb') as f:
+    f.write(b'\x7fELF\x02\x01\x01' + bytes(9) + struct.pack('<HHIQQQIHHHHHH', 2, 183, 1, 0, 0, 0, 0, 64, 56, 0, 64, 0, 0))
+EOF
+out=$(python3 -I "$HERE/lint-app" --firmware "$FW" --out "$T/notes.txt" "$ENTRY" "$T/notes" 2>&1)
+if [ $? -eq 0 ] && grep -q '^note: program: data/plugin.bin: it is a program or a library that came ready made' "$T/notes.txt" &&
+	grep -q '^note: process: quiet.c:3: it has assembly' "$T/notes.txt" && [ "$(grep -c 'it has assembly' "$T/notes.txt")" = 1 ] &&
+	grep -q '^note: program: .*bare: it names nothing that it imports' "$T/notes.txt"; then
+	ok "a ready-made library in data/, assembly, and a program with no import: a note for each, none refused"
+else
+	bad "a ready-made library in data/, assembly, and a program with no import"
+fi
+under "$out"
 
 # ---- 5 ----
 part "5. the start test"
@@ -489,6 +509,31 @@ else
 	bad "an app whose last words try to write start.txt"
 fi
 under "$(cat "$T/hostile-start/start.txt")"
+
+# An app whose own id has a word of a kernel that mounts no pack, and whose
+# pack is refused: the app's fault, not the image's
+cat > "$T/qemu-run-loop.sh" << 'EOF'
+#!/bin/sh
+case $1 in
+start | kill) exit 0 ;;
+ssh)
+	case "$*" in
+	*APPS_KERNEL*) echo 1 ;;
+	*"zyapp extract"*) echo "/mnt/SDCARD/Apps/loop-hero/app.zyper: ${LOOP_WHY:-its table is not whole}"; exit 1 ;;
+	esac
+	exit 0
+	;;
+*) exit 1 ;;
+esac
+EOF
+mkdir -p "$T/loop" && cp -RP "$D/." "$T/loop/" && sed 's/^id .*/id loop-hero/' "$D/pack.txt" > "$T/loop/pack.txt"
+CATALOG_QEMU_RUN=$T/qemu-run-loop.sh sh "$HERE/start-test" "$T/loop" > "$T/loop.out" 2>&1
+grep -q '^result failed' "$T/loop/start.txt" &&
+	ok "an app named loop-hero with a refused pack: failed, not skipped for its name" || bad "an app named loop-hero with a refused pack"
+under "$(cat "$T/loop/start.txt")"
+LOOP_WHY="no loop device" CATALOG_QEMU_RUN=$T/qemu-run-loop.sh sh "$HERE/start-test" "$T/loop" > "$T/loop.out" 2>&1
+grep -q '^result skipped' "$T/loop/start.txt" &&
+	ok "and with an image that has no loop device: skipped" || bad "and with an image that has no loop device"
 
 # ---- 6 ----
 part "6. pictures of it"
