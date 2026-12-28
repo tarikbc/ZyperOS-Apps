@@ -34,6 +34,11 @@ What it holds to:
   left.txt with an entry is refused: a list cannot say both.
 - A `stop` line for each line of stops.txt. A record a stop covers stays in
   the list, as the reader wants it: a handheld does not offer it.
+- An app whose version now needs a later API level than N keeps, in level
+  N's list, the version that list has, as it was signed: in that publish, in
+  each one after it and in a stop's list. built.txt has the entry's own
+  version alone, so what says that the older one is offered is level N's
+  published list itself. An app that level N never had is not in it.
 - An entry with neither a pack built here nor an unchanged published record
   is refused: nothing is listed that was not built.
 
@@ -136,6 +141,13 @@ def carried_record(entry, record):
         lines.append('board %s' % entry['board'])
     lines.append('end-app')
     return lines
+
+
+def kept_record(record):
+    """A published record whole, as it was signed: the version a level's list
+    keeps once the app's entry is of a version for a later level. What the
+    entry says (tested, board) is of that later one."""
+    return ['app %s %d %s' % (record['id'], record['build'], record['version'])] + list(record['lines']) + ['end-app']
 
 
 def read_back(text, level, seq, records, left, stops, firmware, appcat_check):
@@ -241,7 +253,7 @@ def main():
         left |= set(i for i in published.apps if i not in entries)
 
     records, built_lines, assets = [], [], []
-    fresh = carried = 0
+    fresh = carried = kept = 0
     for app_id in sorted(entries):
         entry = entries[app_id]
         d = os.path.join(packs, app_id)
@@ -279,7 +291,14 @@ def main():
                           'has no pack of it (tools/build-app)' % (app_id, d))
         built_lines.append(built_line)
         if api > level:
-            continue            # an app of a later level: not in this level's list
+            # The app's version now needs a later level. Whichever way it
+            # came here (built in this run, unchanged, a stop's list), this
+            # level's list keeps the version it has, and with none it has
+            # nothing of the app
+            if not record:
+                continue
+            lines = kept_record(record)
+            kept += 1
         for line in lines:
             if not catalog.text_ok(line):
                 raise Refused('%s: the line "%s" is no line of a list (a control character, two spaces, or too long)'
@@ -316,8 +335,8 @@ def main():
         for sha, size, asset, path in assets:
             shutil.copyfile(path, os.path.join(files, asset))
             f.write('%s %d %s\n' % (sha, size, asset))
-    print('list: %s: seq %d, level %d, %d apps (%d built here, %d carried), %d left, %d stopped'
-          % (name, seq, level, len(records), fresh, carried, len(left), len(stops)))
+    print('list: %s: seq %d, level %d, %d apps (%d of them an older version kept for this level; %d built here, %d carried), %d left, %d stopped'
+          % (name, seq, level, len(records), kept, fresh, carried, len(left), len(stops)))
     print('read back by the firmware\'s reader: %s' % said)
     return 0
 

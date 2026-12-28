@@ -222,6 +222,11 @@ and `tools/make-list` reads every list back with the firmware's own reader
 before it is signed. Its `seq` only grows: a handheld refuses a list older
 than the one it keeps, so an old list cannot hide a stop.
 
+An app whose new version needs a later API level stays in the lists of the
+levels below with the version they have, until its entry is removed: a
+handheld on an older ZyperOS goes on with that one, and it can still be
+installed there.
+
 `built.txt` beside it is the catalog's own note of what each offered app was
 built from. No handheld reads it.
 
