@@ -8,7 +8,9 @@
 # BUILT_DIR is what tools/build-app left for the app (out/<id>). For each
 # shape the app is built for the computer and run with no window and no
 # sound, as a handheld of that shape (`zyper run --headless --as HANDHELD
-# --shot`), until it has shown its frame 30 or 20 s have gone:
+# --shot`), until it has shown its frame 30 or 20 s have gone. An app that
+# draws only when something changes may never have 30: when it is still there
+# after those 20 s, it is run once more for its first frame.
 #
 #     4:3    as the GKD Pixel 2          640 x 480     shapes/4x3.png
 #     16:9   as the TrimUI Smart Pro    1280 x 720     shapes/16x9.png
@@ -52,14 +54,17 @@ die() {
 # run says goes to this script's own output, which the caller keeps.
 shoot='
 app=$1 zyper=$2 as=$3 bmp=$4 most=$5
+for frame in 30 1; do
 rm -f "$bmp"
-sh "$zyper" run --headless --as "$as" --shot "$bmp" --frame 30 "$app" 2>&1 &
+sh "$zyper" run --headless --as "$as" --shot "$bmp" --frame "$frame" "$app" 2>&1 &
 pid=$!
 n=0
 while [ ! -s "$bmp" ] && kill -0 "$pid" 2> /dev/null && [ "$n" -lt $((most * 5)) ]; do
 	sleep 0.2
 	n=$((n + 1))
 done
+waits=
+! kill -0 "$pid" 2> /dev/null || waits=1
 # The picture is whole once the app has left: it is written inside a frame
 kill -TERM "$pid" 2> /dev/null || true
 n=0
@@ -72,6 +77,9 @@ if kill -0 "$pid" 2> /dev/null; then
 	echo "it did not leave within 5 s of being told to"
 fi
 wait "$pid" 2> /dev/null || true
+# One that left by itself has no second try: it did not stay to be seen
+[ ! -s "$bmp" ] && [ -n "$waits" ] || break
+done
 '
 
 LOCAL=
