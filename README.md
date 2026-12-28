@@ -1,16 +1,20 @@
 # ZyperOS apps
 
-> **Opening soon.** This is the catalog of apps for ZyperOS, and it opens
-> with ZyperOS 1.1.3. Until then no app is published from here, and pull
-> requests wait until that day. Want to start now? The SDK's guide in the
-> ZyperOS repository shows how to make your first app.
-
 The catalog of apps and games made for [ZyperOS](https://github.com/tarikbc/ZyperOS):
 what the store on a handheld lists, and where a maker sends an app.
 
-**Nothing here is live yet.** The store is not in a ZyperOS release, the
-catalog has published no list, and the parts below that are not built say
-so. The contract this follows is the firmware's
+**The catalog is open, with its first two apps:** Files, a file manager, and
+Books, a reader. The store comes with ZyperOS 1.1.3, on the Apps shelf.
+
+**Apps from other makers are not taken yet.** The review on the ZyperOS
+Board, which decides about each one, is not switched on, so a pull request
+sent now waits. You can start today all the same: make your app with
+[the SDK](https://github.com/tarikbc/ZyperOS/tree/main/sdk/docs) and run it
+on your computer, and with ZyperOS 1.1.3 on your own handheld, in Developer
+Mode. This page says so when the door opens.
+
+What an app may do, and how the store and a handheld treat it, is in the
+firmware's
 [docs/apps.md](https://github.com/tarikbc/ZyperOS/blob/main/docs/apps.md).
 
 ## What it is, if you make an app
@@ -123,18 +127,11 @@ in the store.
 You can run every tool on your own computer. Each says what it does with
 `--help`, and `tools/build-app` says how to name a compiler of your own.
 
-Not there yet:
-
-- **The SDK's container.** `sdk-image.txt` names it by its digest, and the
-  digest is a placeholder until the first image is built
-  (`.github/workflows/sdk-image.yml`, from `sdk/Dockerfile`). It is made
-  from the handhelds' own toolchain, one file of a ZyperOS release, which
-  no release carries yet. No app is built here before that.
-- **The start.** No released QEMU image has the parts that start an app,
-  and the firmware's `tools/qemu-run.sh` has only started a VM on a Mac.
-  Until both are there the start is off (the repository variable
-  `CATALOG_START_TEST`), and the report says "skipped" and why, never
-  "passed".
+Not there yet: **the start.** No released QEMU image has the parts that
+start an app, and the firmware's `tools/qemu-run.sh` has only started a VM
+on a Mac. Until both are there the start is off (the repository variable
+`CATALOG_START_TEST`), and the report says "skipped" and why, never
+"passed".
 
 ## How a decision is made
 
