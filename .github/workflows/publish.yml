@@ -49,7 +49,7 @@ concurrency:
 # every job here runs and reads: its whole sum, moved only by tools/pin, in
 # a commit of its own. All zeros is the placeholder: nothing runs with it.
 env:
-  CODE: "066bf7fef03be39d45019c529724df46a20da3de"
+  CODE: "6878be9a052d841bb6e71d96998b02ec9aea0d0a"
 
 defaults:
   run:
