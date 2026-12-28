@@ -1,0 +1,6 @@
+id        books
+source    https://github.com/tarikbc/ZyperOS
+tag       apps-1.0.0
+commit    1b25a5bea319b570174ce20c97ce0380d25479ed
+subdir    apps/reader
+tested    r36s
