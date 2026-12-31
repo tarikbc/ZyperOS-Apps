@@ -73,6 +73,12 @@
 #     publish, in the next one, and with a stop; the later level's list has
 #     the new one.
 #
+# 15. A new API level's first list, with no app changed: it starts from the
+#     list of the level below, each record as it was signed, and no pack is
+#     built again. Without that list, without built.txt's line, from another
+#     level's list, over a published list of its own, or where that one is
+#     lost, it is refused.
+#
 # A line for each thing, "ok" or "FAIL", with the tools' own lines under it.
 # It ends with 1 when anything failed.
 set -u
@@ -1376,6 +1382,49 @@ rm -rf "$L/c/apps/$ID"
 lists "$L/l6" 7 "$L/none" "$L/l5" > /dev/null 2>&1
 [ "$(grep -c "^left $ID\$" "$L/l6/apps-1.txt")" = 1 ] && [ "$(grep -c "^left $ID\$" "$L/l6/apps-2.txt")" = 1 ] &&
 	[ -z "$(record "$L/l6/apps-1.txt")" ] && ok "the entry removed: the app has left both lists" || bad "the entry removed: not left in both lists"
+
+# ---- 15 ----
+part "15. a new API level's first list, with no app changed"
+N=$T/new-level
+mkdir -p "$N/two/signed" "$L/c/apps/$ID"
+version "$L/p1" 1 1 "$C1"
+# new OUT ARGS: level 2's list, made with nothing built
+new() {
+	out=$1
+	shift
+	python3 -I "$HERE/make-list" --root "$L/c" --packs "$L/none" --level 2 --seq 9 --out "$out" --appcat-check "$AC" "$@"
+}
+LOW=$L/l1/signed/apps-1.txt
+ROWS=$L/l1/built.txt
+refuses "with --first alone: refused, there is no pack of it" "is not built" new "$N/no" --first
+passes "from level 1's list" new "$N/two" --lower "$LOW" --published-built "$ROWS"
+if [ -s "$L/first" ] && [ "$(record "$N/two/apps-2.txt")" = "$(cat "$L/first")" ] && [ "$(sed -n 2,3p "$N/two/apps-2.txt" | tr '\n' ' ')" = "seq 9 api 2 " ]; then
+	ok "the app's record is level 1's, byte for byte, in a list of level 2 with the publish's seq"
+else
+	bad "level 2's first list: $(sed -n 2,4p "$N/two/apps-2.txt" 2> /dev/null | tr '\n' ' ')"
+fi
+[ -f "$N/two/assets.txt" ] && [ ! -s "$N/two/assets.txt" ] && ok "it has no new file: the pack is in the release it came out with" || bad "level 2's first list brings files"
+cmp -s "$N/two/built.txt" "$ROWS" && ok "built.txt says the same of the app" || bad "built.txt changed"
+passes "the key signs it, and a handheld of level 2 keeps it" env ZYPEROS_CATALOG_KEY="$T/key.pem" sh "$HERE/sign-list" \
+	--appcat-check "$AC" "$N/two/apps-2.txt" "$N/two/signed/apps-2.txt" 2
+[ "$(says "$N/two" 2 | cut -d' ' -f1,2)" = "1 offered" ] && ok "a handheld of level 2 is offered the app" || bad "a handheld of level 2 is offered: $(says "$N/two" 2)"
+grep -v "^$ID " "$ROWS" > "$N/rows"
+refuses "built.txt has no line of the app: refused" "is not built" new "$N/no" --lower "$LOW" --published-built "$N/rows"
+refuses "over a list of its own: refused" "has a list of its own" new "$N/no" --lower "$LOW" --published "$N/two/signed/apps-2.txt" --published-built "$ROWS"
+refuses "from its own level's list: refused" "not the level below" new "$N/no" --lower "$N/two/signed/apps-2.txt" --published-built "$ROWS"
+sed 's/ 1$/ 2/' "$ROWS" > "$N/later"
+refuses "built.txt has the app at level 2, whose list is lost: refused" "is not here" new "$N/no" --lower "$LOW" --published-built "$N/later"
+refuses "from a list that is not there: refused" "is not there" new "$N/no" --lower "$N/no-such-list" --published-built "$ROWS"
+cp "$L/c/stops.txt" "$L/stops" && echo "$ID 1 It does not start." >> "$L/c/stops.txt"
+passes "a build that is stopped" new "$N/stopped" --lower "$LOW" --published-built "$ROWS"
+grep -q "^stop $ID 1 " "$N/stopped/apps-2.txt" && ok "the new level has the stop from its first list on" || bad "the stop is not in level 2's first list"
+cp "$L/stops" "$L/c/stops.txt"
+version "$L/p2" 2 2 "$C2ND"
+passes "a new version of level 2 in the same publish" python3 -I "$HERE/make-list" --root "$L/c" --packs "$L/p2" --level 2 --seq 9 \
+	--out "$N/both" --appcat-check "$AC" --trying --lower "$LOW" --published-built "$ROWS"
+[ "$(record "$N/both/apps-2.txt" | sed -n 1p)" = "app $ID 2 1.0.2" ] && ok "level 2 starts with the new version" || bad "level 2 has: $(record "$N/both/apps-2.txt" | sed -n 1p)"
+grep -q 'set -- "$@" --lower "$W/published/apps-$((level - 1)).txt" --published-built "$W/published/built.txt"' "$REPO/.github/workflows/publish.yml" &&
+	ok "publish.yml makes a new level's first list that way" || bad "publish.yml does not name the level below for a new level's first list"
 
 echo "selftest: $FAILS failed"
 [ "$FAILS" -eq 0 ]

@@ -3,7 +3,8 @@
 """make-list: the store's list, apps-<level>.txt, ready to be signed.
 
     tools/make-list --level N --out DIR --firmware DIR
-                    [--published LIST --published-built FILE | --first]
+                    [--published LIST | --lower LIST | --first]
+                    [--published-built FILE]
                     [--packs DIR] [--root DIR] [--repo OWNER/NAME] [--seq N]
                     [--published-only]
 
@@ -24,6 +25,10 @@ What it holds to:
   when several levels are published together). With no published list it
   refuses, unless --first says this is the catalog's first list: a list that
   started again at 1 by mistake is one every handheld would refuse.
+- A new API level's first list starts from the published list of the level
+  below (--lower): an app that did not change is in it with that list's
+  record and the same pack, and nothing is built again. The version a later
+  level brings can come any time after.
 - The records are sorted by id. Each has its pack's size, its bytes on the
   card and its SHA-256, its icon and its pictures (the pack's own shots/)
   with their hashes and sizes, and the Board item's number when the entry
@@ -197,7 +202,7 @@ def read_back(text, level, seq, records, left, stops, firmware, appcat_check):
 
 def main():
     ap = argparse.ArgumentParser(add_help=False)
-    for name in ('--level', '--out', '--firmware', '--published', '--published-built', '--packs', '--root',
+    for name in ('--level', '--out', '--firmware', '--published', '--lower', '--published-built', '--packs', '--root',
                  '--repo', '--seq', '--appcat-check'):
         ap.add_argument(name)
     ap.add_argument('--first', action='store_true')
@@ -219,8 +224,21 @@ def main():
         raise Refused('--level is an API level, 1 to 999')
 
     published = catalog.read_list(a.published) if a.published else None
+    lower = None
+    if a.lower:
+        if published or a.published_only:
+            raise Refused('--lower is for a level with nothing published yet, and level %d has a list of its own' % level)
+        if a.first:
+            raise Refused('--first, and a list of the level below: the first list is the one with nothing before it')
+        lower = catalog.read_list(a.lower)
+        if lower is None:
+            raise Refused('%s is not there, or it is empty: a new level starts from the list of the level below' % a.lower)
+        if lower.api != level - 1:
+            raise Refused('%s is level %d\'s list, not the level below level %d' % (a.lower, lower.api, level))
     was_built = catalog.read_built(a.published_built) if a.published_built else {}
-    if published is None:
+    if lower:
+        seq = lower.seq + 1
+    elif published is None:
         if not a.first:
             raise Refused('no published list was given, and --first was not said: every list but the catalog\'s '
                           'first is made from the last one published, with a seq one higher')
@@ -243,21 +261,30 @@ def main():
     entries = catalog.entries(root)
     stops = catalog.read_stops(os.path.join(root, 'stops.txt'))
     left_file = catalog.read_left(os.path.join(root, 'left.txt'))
+    if lower:
+        # An app built for this level was in this level's list: the list is
+        # lost, not new, and the older version is not offered in its place
+        ahead = [i for i in sorted(was_built) if was_built[i]['api'] > lower.api]
+        if ahead:
+            raise Refused('%s was published for level %d, so there was a list of it, and it is not here'
+                          % (', '.join(ahead), was_built[ahead[0]]['api']))
     for app_id in left_file:
         if app_id in entries:
             raise Refused('%s is in left.txt and has an entry: a list cannot say both. An app that comes back '
                           'has its line taken out of left.txt first' % app_id)
     left = set(left_file)
-    if published:
-        left |= set(i for i in published.left if i not in entries)
-        left |= set(i for i in published.apps if i not in entries)
+    # What this list goes on from: the level's own, or the one below for a new level
+    before = published or lower
+    if before:
+        left |= set(i for i in before.left if i not in entries)
+        left |= set(i for i in before.apps if i not in entries)
 
     records, built_lines, assets = [], [], []
     fresh = carried = kept = 0
     for app_id in sorted(entries):
         entry = entries[app_id]
         d = os.path.join(packs, app_id)
-        record = published.apps.get(app_id) if published else None
+        record = before.apps.get(app_id) if before else None
         was = was_built.get(app_id)
         if a.published_only:
             # A stop or a left line goes out now, on the list handhelds
@@ -308,8 +335,8 @@ def main():
     out = ['zyper-catalog 1', 'seq %d' % seq, 'api %d' % level]
     for lines in records:
         out += lines
-    if published:
-        out += published.runtimes          # shared runtimes: carried until the catalog builds one
+    if before:
+        out += before.runtimes          # shared runtimes: carried until the catalog builds one
     for app_id in sorted(left):
         out.append('left %s' % app_id)
     for app_id in sorted(stops):

@@ -227,6 +227,10 @@ levels below with the version they have, until its entry is removed: a
 handheld on an older ZyperOS goes on with that one, and it can still be
 installed there.
 
+A new API level needs no app to change. Its first list starts from the
+signed list of the level below, with the same packs, in the first publish
+that has a firmware of that level in `sdk-image.txt`.
+
 `built.txt` beside it is the catalog's own note of what each offered app was
 built from. No handheld reads it.
 
@@ -280,7 +284,7 @@ Once, when this repository goes up:
    your own: a pull request's code is built on it); for a
    `linux-x86_64` file, leave it unset. Then run the workflow "SDK image",
    and put the digest it prints in `sdk-image.txt` by pull request.
-5. For the first list only, set the repository variable
+5. For the catalog's very first list only, set the repository variable
    `CATALOG_FIRST_LIST` to `yes`, and remove it after the first release.
    Without it, a list with nothing published before it is refused: a `seq`
    that started again by mistake is a list every handheld would refuse.
