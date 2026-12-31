@@ -35,7 +35,8 @@
 #     against one whose app's last words try to write the result themselves.
 #  6. Pictures at the three shapes, from the build for this computer. And a
 #     run that leaves links to this computer's files where its picture and
-#     its log would be: nothing of them is read.
+#     its log would be: nothing of them is read. And the SDK's image has what `zyper`
+#     tells a maker on Debian to install.
 #  7. The report, as Markdown and as JSON. A record of a picture that was
 #     forged, doubled or does not match its file is not counted.
 #  8. The list, read back by the firmware's reader with no signature and
@@ -601,6 +602,20 @@ else
 	bad "a run that leaves links to this computer's files and a forged record"
 fi
 under "$(cat "$S")"
+# The image those builds run in: what zyper tells a maker on Debian to install
+# for a build on a computer (SDL2, libcurl, FFmpeg for an app with video). Not
+# what a pack is made with, zyper's SQUASH_GET: the image has the toolchain's
+# own mksquashfs, and names it to zyper (ZYPER_MKSQUASHFS)
+debian=$(sed -n '/^SQUASH_GET=/d; s/.*sudo apt install \([a-z0-9 .+-]*\) on Debian.*/\1/p' "$FW/sdk/bin/zyper" | tr ' ' '\n' | sort -u)
+lacks=
+for p in $debian; do
+	grep -v '^[[:space:]]*#' "$REPO/sdk/Dockerfile" | tr -s '[:space:]\\;' '\n' | grep -qxF "$p" || lacks="$lacks $p"
+done
+if [ -n "$debian" ] && [ -z "$lacks" ]; then
+	ok "sdk/Dockerfile installs what zyper names for Debian: $(echo $debian)"
+else
+	bad "sdk/Dockerfile lacks what zyper names for Debian:${lacks:- (zyper names nothing)}"
+fi
 
 # ---- 7 ----
 part "7. the report"

@@ -329,4 +329,7 @@ The image the apps are built in (`sdk/Dockerfile`) carries software of
 others, each under its own license, the GPL among them: Debian's packages
 (`/usr/share/doc`) and the handhelds' C toolchain, whose license texts are
 in its folder in the image (`/opt/zyper-toolchain/licenses`) and whose
-sources are in the ZyperOS release the toolchain file comes from.
+sources are in the ZyperOS release the toolchain file comes from. FFmpeg is
+one of Debian's, for the pictures of an app with video: as Debian builds it,
+it is under the GPL (`/usr/share/doc/libavcodec59/copyright`). No pack has any
+of these but what the toolchain's compiler puts in every program.
