@@ -35,8 +35,9 @@
 #     against one whose app's last words try to write the result themselves.
 #  6. Pictures at the three shapes, from the build for this computer. And a
 #     run that leaves links to this computer's files where its picture and
-#     its log would be: nothing of them is read. And the SDK's image has what `zyper`
-#     tells a maker on Debian to install.
+#     its log would be: nothing of them is read. A build that takes longer
+#     than a picture may, one that fails and one that never ends. And the
+#     SDK's image has what `zyper` tells a maker on Debian to install.
 #  7. The report, as Markdown and as JSON. A record of a picture that was
 #     forged, doubled or does not match its file is not counted.
 #  8. The list, read back by the firmware's reader with no signature and
@@ -581,10 +582,12 @@ mkdir -p "$T/hostile-fw/sdk/bin" "$T/hostile-shots"
 cp -RP "$D/." "$T/hostile-shots/"
 cat > "$T/hostile-fw/sdk/bin/zyper" << 'EOF'
 #!/bin/sh
+for app; do :; done
 while [ $# -gt 0 ]; do
 	case $1 in --shot) bmp=$2 ;; esac
 	shift
 done
+mkdir -p "$app/build/host" && echo "a program" > "$app/build/host/app"
 ln -s "$HOSTILE_SECRET" "$bmp"
 ln -s "$HOSTILE_SECRET" "$bmp.log"
 ln -s "$HOSTILE_SECRET" "$(dirname "$bmp")/16x9.bmp"
@@ -602,6 +605,64 @@ else
 	bad "a run that leaves links to this computer's files and a forged record"
 fi
 under "$(cat "$S")"
+# The build and the picture have a time each. A stand-in for zyper again: the
+# first build makes the app's libraries, the ones after it find them made.
+# SLOW_BUILD is how long that takes, "fails" or "never"
+mkdir -p "$T/slow-fw/sdk/bin"
+python3 -I - "$T/slow.bmp" << 'EOF'
+import struct, sys
+rows = b''.join(bytes((x & 255, y & 255, 90)) for y in range(480) for x in range(640))
+with open(sys.argv[1], 'wb') as f:
+    f.write(b'BM' + struct.pack('<IHHI', 54 + len(rows), 0, 0, 54) +
+            struct.pack('<IiiHHIIiiII', 40, 640, 480, 1, 24, 0, len(rows), 0, 0, 0, 0) + rows)
+EOF
+cat > "$T/slow-fw/sdk/bin/zyper" << 'EOF'
+#!/bin/sh
+for app; do :; done
+while [ $# -gt 0 ]; do
+	case $1 in --shot) bmp=$2 ;; esac
+	shift
+done
+echo "$bmp" >> "$SLOW_RUNS"
+case $SLOW_BUILD in
+fails) echo "zyper: a library in parts/ does not build"; exit 1 ;;
+never) sleep 40; exit 1 ;;
+esac
+[ -d "$app/build/parts" ] || { sleep "$SLOW_BUILD"; mkdir -p "$app/build/parts"; }
+mkdir -p "$app/build/host" && echo "a program" > "$app/build/host/app"
+cp "$SLOW_BMP" "$bmp.part" && mv "$bmp.part" "$bmp"
+EOF
+# slowly NAME SLOW_BUILD: the pictures of an app that builds like that
+slowly() {
+	mkdir -p "$T/$1" && cp -RP "$D/." "$T/$1/" && : > "$T/$1.runs"
+	out=$(SLOW_BUILD=$2 SLOW_RUNS=$T/$1.runs SLOW_BMP=$T/slow.bmp SHOTS_BUILD_MOST=${3:-} ZYPEROS_FIRMWARE=$T/slow-fw \
+		sh "$HERE/shots" --local "$T/$1" 2>&1)
+	rc=$?
+	S=$T/$1/shapes.txt
+}
+slowly slow 24
+if [ $rc -eq 0 ] && [ "$(wc -l < "$S" | tr -d ' ')" = 3 ] && [ "$(grep -c ' drawn$' "$S")" = 3 ]; then
+	ok "an app whose libraries take 24 s to build: three pictures, since a picture's 20 s start with the program"
+else
+	bad "an app whose libraries take 24 s to build"
+fi
+under "$out"
+slowly broken fails
+if [ $rc -ne 0 ] && [ "$(grep -c ' none zyper: a library in parts/ does not build$' "$S")" = 3 ] &&
+	[ "$(wc -l < "$T/broken.runs" | tr -d ' ')" = 1 ]; then
+	ok "an app that does not build for a computer: tried once, and each shape says why"
+else
+	bad "an app that does not build for a computer"
+fi
+under "$out"
+slowly endless never 2
+if [ $rc -ne 0 ] && [ "$(grep -c ' none its build for a computer took more than 2 s$' "$S")" = 3 ] &&
+	[ "$(wc -l < "$T/endless.runs" | tr -d ' ')" = 1 ]; then
+	ok "a build that does not end: stopped at its own limit, tried once, and each shape says so"
+else
+	bad "a build that does not end"
+fi
+under "$out"
 # The image those builds run in: what zyper tells a maker on Debian to install
 # for a build on a computer (SDL2, libcurl, FFmpeg for an app with video). Not
 # what a pack is made with, zyper's SQUASH_GET: the image has the toolchain's
