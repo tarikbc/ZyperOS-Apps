@@ -10,8 +10,10 @@ Books, a reader. The store comes with ZyperOS 1.1.3, on the Apps shelf.
 Board, which decides about each one, is not switched on, so a pull request
 sent now waits. You can start today all the same: make your app with
 [the SDK](https://github.com/tarikbc/ZyperOS/tree/main/sdk/docs) and run it
-on your computer, and with ZyperOS 1.1.3 on your own handheld, in Developer
-Mode. This page says so when the door opens.
+on your computer. The test versions of ZyperOS 1.1.3 start an app of your own
+only on an R36S and the handhelds that use its image, in Developer Mode
+([the list](https://github.com/tarikbc/ZyperOS/blob/main/sdk/docs/what-an-app-is.md#an-app-never-asks-which-handheld-it-is-on)).
+This page says so when the door opens.
 
 What an app may do, and how the store and a handheld treat it, is in the
 firmware's
