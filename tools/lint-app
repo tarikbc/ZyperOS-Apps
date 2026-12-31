@@ -9,7 +9,7 @@ src/, its programs in device/, its manifest and its pack.
 
 | Rule | Refused |
 |---|---|
-| paths | A string in the source that starts with /mnt/, /sys/, /proc/ or /dev/: an app reads and writes only the folders zy_dir gives. `zyper check` warns of it; here it is refused. |
+| paths | A string in the source that starts with /mnt/, /sys/, /proc/ or /dev/: an app reads and writes only the folders zy_dir gives. `zyper check` warns of it; here it is refused. In a library the source carries it is a note (below). |
 | network | A network call with no `asks internet` in the manifest: in the source, a call of socket, connect, getaddrinfo and their like, of a curl_ function, or an #include of their headers; in the built programs, the same names among what they import, or libcurl among their libraries. |
 | process | Another program started, in the source or among the imports (fork, the exec family, system, popen, posix_spawn), unless the entry has `allow process-start`. In the source's top folder `check`, its own tests, it is a note. |
 | license | A `license` that is not on the SDK's list of open ones (sdk/licenses.txt, with --firmware), no LICENSE file, or a LICENSE that is plainly another license's text. |
@@ -23,6 +23,15 @@ decides every version of it, and a second one when no line of its source
 names ZY_DIR_CARD or ZY_DIR_CARD2: an app that never asks the SDK where the
 card is has no use for it. The paths rule holds for such an app as for any
 other: the card is where zy_dir says, never a path written out.
+
+A library the source carries is a folder `parts/<name>` with its
+`parts/<name>.part` (the SDK's docs/libraries.md). Its files are its makers'
+text, and a TLS library names every system's random device: a path in it is a
+note for whoever reviews, as `zyper check` leaves `parts/` out of its own
+paths rule. That is all a part may do more than the app's own source. It is
+one program with the app and runs in the same box, which opens the same few
+folders and devices for both, whatever the source names. A network call in it
+needs `asks internet`, and it starts no other program.
 
 The source is searched with its comments and its strings taken out, so a
 word in a sentence is no call. It is a search, not a proof: the box is what
@@ -120,6 +129,14 @@ def source_files(src):
                     yield os.path.relpath(path, src), path
 
 
+def carried(src, rel):
+    """Whether a file of the source is of a library it carries: in a folder
+    parts/<name> of the source's top, with a parts/<name>.part beside it."""
+    pieces = rel.split(os.sep)
+    return len(pieces) > 2 and pieces[0] == 'parts' and \
+        catalog.is_plain(os.path.join(src, 'parts', pieces[1] + '.part'))
+
+
 def main():
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument('entry', nargs='?')
@@ -161,6 +178,7 @@ def main():
     count = 0
     for rel, path in source_files(src):
         count += 1
+        library = carried(src, rel)
         with catalog.open_plain(path) as f:
             text = f.read(8 << 20).decode('utf-8', 'replace')
         raw = text.split('\n')
@@ -168,7 +186,10 @@ def main():
             where = '%s:%d' % (rel, n)
             original = raw[n - 1] if n <= len(raw) else ''
             m = path_in.search(original)
-            if m and line[m.start():m.start() + 1] == '"':
+            if m and line[m.start():m.start() + 1] == '"' and library:
+                note('paths', where, 'it names %s, in a library the source carries: the box decides what it '
+                     'opens' % m.group(0))
+            elif m and line[m.start():m.start() + 1] == '"':
                 refuse('paths', where, 'it names %s: an app reads and writes only the folders zy_dir gives'
                        % m.group(0))
             m = include.match(original) if line.lstrip().startswith('#') else None

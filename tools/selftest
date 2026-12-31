@@ -28,7 +28,8 @@
 #     volume plastron-work; SELFTEST_IMAGE, SELFTEST_VOLUME and
 #     SELFTEST_TOOLCHAIN name others). With none, it takes a pack built
 #     before ($SELFTEST_PACK) and says the build was not tried.
-#  4. The lint, and a source that opens a socket refused by it.
+#  4. The lint, and a source that opens a socket refused by it. A library
+#     the source carries, whose paths are notes, and held to the rest.
 #  5. The start test against a stand-in for qemu-run.sh whose image has no
 #     zyapp, as every released image is today: skipped, with its line. And
 #     against one whose app's last words try to write the result themselves.
@@ -402,6 +403,37 @@ if [ $? -eq 0 ] && grep -q '^note: program: data/plugin.bin: it is a program or 
 	ok "a ready-made library in data/, assembly, a program with no import, and the source's own checks starting one: a note for each, none refused"
 else
 	bad "a ready-made library in data/, assembly, and a program with no import"
+fi
+under "$out"
+# A library the source carries (parts/<name> and its .part file): a path is its
+# makers' text there, and a note. It is held to every other rule, and a folder
+# that is no such library has none of this
+mkdir -p "$T/carried" && cp -RP "$D/." "$T/carried/" && mkdir -p "$T/carried/src/parts/dice"
+echo 'zyper-part 1' > "$T/carried/src/parts/dice.part"
+printf 'const char *RANDOM = "/dev/urandom";\n' > "$T/carried/src/parts/dice/dice.c"
+out=$(python3 -I "$HERE/lint-app" --firmware "$FW" --out "$T/carried.txt" "$ENTRY" "$T/carried" 2>&1)
+if [ $? -eq 0 ] && grep -q '^note: paths: parts/dice/dice.c:1: it names "/dev/urandom", in a library the source carries' "$T/carried.txt" &&
+	tail -1 "$T/carried.txt" | grep -q ' 0 refused, '; then
+	ok "a system path in a library the source carries: a note, not refused"
+else
+	bad "a system path in a library the source carries"
+fi
+under "$out"
+mkdir -p "$T/carried/src/parts/loose" "$T/carried/src/src/parts/dice" "$T/carried/src/parts/linked"
+for f in parts/loose/loose.c src/parts/dice/dice.c parts/beside.c parts/linked/dice.c; do
+	cp "$T/carried/src/parts/dice/dice.c" "$T/carried/src/$f"
+done
+ln -s dice.part "$T/carried/src/parts/linked.part"
+printf 'int home(void) { return socket(2, 1, 0); }\nint more(void) { return system("ls"); }\n' > "$T/carried/src/parts/dice/net.c"
+out=$(python3 -I "$HERE/lint-app" --firmware "$FW" --out "$T/carried.txt" "$ENTRY" "$T/carried" 2>&1)
+if [ $? -ne 0 ] && grep -q '^refused: paths: parts/loose/loose.c:1' "$T/carried.txt" &&
+	grep -q '^refused: paths: src/parts/dice/dice.c:1' "$T/carried.txt" && grep -q '^refused: paths: parts/beside.c:1' "$T/carried.txt" &&
+	grep -q '^refused: paths: parts/linked/dice.c:1' "$T/carried.txt" &&
+	grep -q '^refused: network: parts/dice/net.c:1: it calls socket()' "$T/carried.txt" &&
+	grep -q '^refused: process: parts/dice/net.c:2: it calls system()' "$T/carried.txt"; then
+	ok "a folder with no .part file, one whose .part is a link, a file beside them and a parts/ further down: a path is refused. And a library's socket and system() are"
+else
+	bad "a folder that is no such library, and a library with a socket and system()"
 fi
 under "$out"
 
