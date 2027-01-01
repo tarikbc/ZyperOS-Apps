@@ -199,6 +199,22 @@ $G commit -q -a -m "the catalog's own file alone"
 out=$(python3 -I "$HERE/entry-check" --root "$C" --base HEAD~1 2>&1)
 case $out in "kind catalog"*) ok "a pull request that changes the catalog's own files alone: kind catalog, no app checked" ;; *) bad "kind catalog" ;; esac
 under "$out"
+# What the pull request's own run reads from that answer: the lines of its
+# step "The entry" (pr.yml) as they stand there. No app means no id, and the
+# run goes on with nothing to build
+entry_step() {
+	rm -rf "$T/step" && mkdir -p "$T/step" && printf '%s\n' "$1" > "$T/step/entry.log"
+	{ echo 'set -eo pipefail'; sed -n '/^ *kind=\$(sed /,/^ *printf .kind=/p' "$REPO/.github/workflows/pr.yml"; } > "$T/step/run"
+	(cd "$T/step" && GITHUB_OUTPUT=$T/step/output bash run 2>&1) && tr '\n' ' ' < "$T/step/output"
+}
+step=$(entry_step "$out")
+[ "$step" = "kind=catalog id= " ] && ok "and its run reads that answer: no app, and no error" || bad "the run of a pull request that changes no app: $step"
+step=$(entry_step "kind app
+id $ID")
+[ "$step" = "kind=app id=$ID " ] && ok "the same step with an app: its id" || bad "the run's step with an app: $step"
+step=$(entry_step 'kind app
+id ../up')
+case $step in *"named no id"*) ok "the same step with an id that is none: refused" ;; *) bad "the run's step with an id that is none: $step" ;; esac
 git -C "$C" reset -q --hard HEAD~1
 $G rm -q -r "apps/$ID"
 $G commit -q -m "$ID leaves"
