@@ -60,10 +60,11 @@ ARG TOOLCHAIN_SHA256=
 ARG STAND_IN=no
 
 # The tools `zyper` asks for (a C compiler, make, pkg-config, python3), and
-# SDL2, SDL2_ttf and libcurl for the image's own CPU, for pictures of an app
-# (libcurl for one that asks for the internet and uses it). For the
-# stand-in alone: Debian's compiler for aarch64 with arm64's SDL2, and
-# Debian's squashfs-tools.
+# SDL2, SDL2_ttf, libcurl and FFmpeg for the image's own CPU, for pictures of
+# an app (libcurl for one that asks for the internet and uses it, FFmpeg's
+# libavcodec and libswscale for one with video): what `zyper` names for a
+# build on Debian. No pack has any of it. For the stand-in alone: Debian's
+# compiler for aarch64 with arm64's SDL2, and Debian's squashfs-tools.
 RUN set -eu; \
     apt-get update; \
     extra=; \
@@ -75,7 +76,7 @@ RUN set -eu; \
     fi; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates curl git make gcc libc6-dev pkg-config python3 xz-utils \
-        libsdl2-dev libsdl2-ttf-dev libcurl4-openssl-dev $extra; \
+        libsdl2-dev libsdl2-ttf-dev libcurl4-openssl-dev libavcodec-dev libswscale-dev $extra; \
     rm -rf /var/lib/apt/lists/*
 
 # ZyperOS at one commit, and of it only what zyper needs
@@ -166,7 +167,8 @@ ENV ZYPER_CC=/opt/zyper/bin/cc \
 
 # The image proves itself before it is anyone's: the SDK's own example, as
 # the catalog holds an app (the strict check, the pack, the strict check of
-# the pack), twice, to the same bytes.
+# the pack), twice, to the same bytes. And the example with video built for
+# this CPU, as the pictures of an app are.
 RUN set -eu; \
     for n in 1 2; do \
         cp -R /opt/zyperos/sdk/examples/hello-buttons /tmp/hello$n; \
@@ -175,6 +177,9 @@ RUN set -eu; \
         zyper check --strict /tmp/hello$n/build/hello-buttons-*.zyper; \
     done; \
     cmp /tmp/hello1/build/hello-buttons-*.zyper /tmp/hello2/build/hello-buttons-*.zyper; \
-    rm -rf /tmp/hello1 /tmp/hello2
+    rm -rf /tmp/hello1 /tmp/hello2; \
+    cp -R /opt/zyperos/sdk/examples/video /tmp/video; \
+    ZYPER_SDK_BUILD=/tmp/sdk zyper build /tmp/video; \
+    rm -rf /tmp/video /tmp/sdk
 
 WORKDIR /app

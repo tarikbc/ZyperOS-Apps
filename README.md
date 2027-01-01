@@ -117,9 +117,9 @@ network.
 | Files from elsewhere | A file in the source's `sources.txt` is fetched only when `tools/lib/fetched.txt` names it, held to its size and SHA-256, with its license in the app's folder. | `tools/fetch-sources` |
 | Build | From that commit, in the SDK's container, with no network, twice: both packs must be the same bytes. | `tools/build-app` |
 | Manifest, icon, pictures, program | `zyper check --strict`, on the source and on the pack. A build number higher than the one in the store. | `tools/build-app` |
-| Lint | No path outside the SDK's folders. No network call without `asks internet`. No other program started (a maker's own tests in `check/` may: they are in no pack). An open license with its text. A pack of 100 MB at most. | `tools/lint-app` |
+| Lint | No path outside the SDK's folders (in a library the source carries in `parts/`, a note: its makers name every system's). No network call without `asks internet`. No other program started (a maker's own tests in `check/` may: they are in no pack). An open license with its text. A pack of 100 MB at most. | `tools/lint-app` |
 | Start | In a ZyperOS release's QEMU image, in the box: a first picture within 20 s, pause and resume answered, quit within 2 s, memory under the manifest's `memory` line (256 MB with none). | `tools/start-test` |
-| Pictures of it | At 4:3, 16:9 and 1:1, from the build for a computer. | `tools/shots` |
+| Pictures of it | At 4:3, 16:9 and 1:1, from the build for a computer. That build has ten minutes, and each picture 20 s once the program is there. | `tools/shots` |
 
 The report is one comment on the pull request (`tools/report`): the size,
 the API level, what the app asks for with what is new marked, the pictures,
@@ -329,4 +329,7 @@ The image the apps are built in (`sdk/Dockerfile`) carries software of
 others, each under its own license, the GPL among them: Debian's packages
 (`/usr/share/doc`) and the handhelds' C toolchain, whose license texts are
 in its folder in the image (`/opt/zyper-toolchain/licenses`) and whose
-sources are in the ZyperOS release the toolchain file comes from.
+sources are in the ZyperOS release the toolchain file comes from. FFmpeg is
+one of Debian's, for the pictures of an app with video: as Debian builds it,
+it is under the GPL (`/usr/share/doc/libavcodec59/copyright`). No pack has any
+of these but what the toolchain's compiler puts in every program.

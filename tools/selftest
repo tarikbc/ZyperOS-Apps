@@ -28,13 +28,16 @@
 #     volume plastron-work; SELFTEST_IMAGE, SELFTEST_VOLUME and
 #     SELFTEST_TOOLCHAIN name others). With none, it takes a pack built
 #     before ($SELFTEST_PACK) and says the build was not tried.
-#  4. The lint, and a source that opens a socket refused by it.
+#  4. The lint, and a source that opens a socket refused by it. A library
+#     the source carries, whose paths are notes, and held to the rest.
 #  5. The start test against a stand-in for qemu-run.sh whose image has no
 #     zyapp, as every released image is today: skipped, with its line. And
 #     against one whose app's last words try to write the result themselves.
 #  6. Pictures at the three shapes, from the build for this computer. And a
 #     run that leaves links to this computer's files where its picture and
-#     its log would be: nothing of them is read.
+#     its log would be: nothing of them is read. A build that takes longer
+#     than a picture may, one that fails and one that never ends. And the
+#     SDK's image has what `zyper` tells a maker on Debian to install.
 #  7. The report, as Markdown and as JSON. A record of a picture that was
 #     forged, doubled or does not match its file is not counted.
 #  8. The list, read back by the firmware's reader with no signature and
@@ -196,6 +199,22 @@ $G commit -q -a -m "the catalog's own file alone"
 out=$(python3 -I "$HERE/entry-check" --root "$C" --base HEAD~1 2>&1)
 case $out in "kind catalog"*) ok "a pull request that changes the catalog's own files alone: kind catalog, no app checked" ;; *) bad "kind catalog" ;; esac
 under "$out"
+# What the pull request's own run reads from that answer: the lines of its
+# step "The entry" (pr.yml) as they stand there. No app means no id, and the
+# run goes on with nothing to build
+entry_step() {
+	rm -rf "$T/step" && mkdir -p "$T/step" && printf '%s\n' "$1" > "$T/step/entry.log"
+	{ echo 'set -eo pipefail'; sed -n '/^ *kind=\$(sed /,/^ *printf .kind=/p' "$REPO/.github/workflows/pr.yml"; } > "$T/step/run"
+	(cd "$T/step" && GITHUB_OUTPUT=$T/step/output bash run 2>&1) && tr '\n' ' ' < "$T/step/output"
+}
+step=$(entry_step "$out")
+[ "$step" = "kind=catalog id= " ] && ok "and its run reads that answer: no app, and no error" || bad "the run of a pull request that changes no app: $step"
+step=$(entry_step "kind app
+id $ID")
+[ "$step" = "kind=app id=$ID " ] && ok "the same step with an app: its id" || bad "the run's step with an app: $step"
+step=$(entry_step 'kind app
+id ../up')
+case $step in *"named no id"*) ok "the same step with an id that is none: refused" ;; *) bad "the run's step with an id that is none: $step" ;; esac
 git -C "$C" reset -q --hard HEAD~1
 $G rm -q -r "apps/$ID"
 $G commit -q -m "$ID leaves"
@@ -404,6 +423,37 @@ else
 	bad "a ready-made library in data/, assembly, and a program with no import"
 fi
 under "$out"
+# A library the source carries (parts/<name> and its .part file): a path is its
+# makers' text there, and a note. It is held to every other rule, and a folder
+# that is no such library has none of this
+mkdir -p "$T/carried" && cp -RP "$D/." "$T/carried/" && mkdir -p "$T/carried/src/parts/dice"
+echo 'zyper-part 1' > "$T/carried/src/parts/dice.part"
+printf 'const char *RANDOM = "/dev/urandom";\n' > "$T/carried/src/parts/dice/dice.c"
+out=$(python3 -I "$HERE/lint-app" --firmware "$FW" --out "$T/carried.txt" "$ENTRY" "$T/carried" 2>&1)
+if [ $? -eq 0 ] && grep -q '^note: paths: parts/dice/dice.c:1: it names "/dev/urandom", in a library the source carries' "$T/carried.txt" &&
+	tail -1 "$T/carried.txt" | grep -q ' 0 refused, '; then
+	ok "a system path in a library the source carries: a note, not refused"
+else
+	bad "a system path in a library the source carries"
+fi
+under "$out"
+mkdir -p "$T/carried/src/parts/loose" "$T/carried/src/src/parts/dice" "$T/carried/src/parts/linked"
+for f in parts/loose/loose.c src/parts/dice/dice.c parts/beside.c parts/linked/dice.c; do
+	cp "$T/carried/src/parts/dice/dice.c" "$T/carried/src/$f"
+done
+ln -s dice.part "$T/carried/src/parts/linked.part"
+printf 'int home(void) { return socket(2, 1, 0); }\nint more(void) { return system("ls"); }\n' > "$T/carried/src/parts/dice/net.c"
+out=$(python3 -I "$HERE/lint-app" --firmware "$FW" --out "$T/carried.txt" "$ENTRY" "$T/carried" 2>&1)
+if [ $? -ne 0 ] && grep -q '^refused: paths: parts/loose/loose.c:1' "$T/carried.txt" &&
+	grep -q '^refused: paths: src/parts/dice/dice.c:1' "$T/carried.txt" && grep -q '^refused: paths: parts/beside.c:1' "$T/carried.txt" &&
+	grep -q '^refused: paths: parts/linked/dice.c:1' "$T/carried.txt" &&
+	grep -q '^refused: network: parts/dice/net.c:1: it calls socket()' "$T/carried.txt" &&
+	grep -q '^refused: process: parts/dice/net.c:2: it calls system()' "$T/carried.txt"; then
+	ok "a folder with no .part file, one whose .part is a link, a file beside them and a parts/ further down: a path is refused. And a library's socket and system() are"
+else
+	bad "a folder that is no such library, and a library with a socket and system()"
+fi
+under "$out"
 
 # ---- 5 ----
 part "5. the start test"
@@ -548,10 +598,12 @@ mkdir -p "$T/hostile-fw/sdk/bin" "$T/hostile-shots"
 cp -RP "$D/." "$T/hostile-shots/"
 cat > "$T/hostile-fw/sdk/bin/zyper" << 'EOF'
 #!/bin/sh
+for app; do :; done
 while [ $# -gt 0 ]; do
 	case $1 in --shot) bmp=$2 ;; esac
 	shift
 done
+mkdir -p "$app/build/host" && echo "a program" > "$app/build/host/app"
 ln -s "$HOSTILE_SECRET" "$bmp"
 ln -s "$HOSTILE_SECRET" "$bmp.log"
 ln -s "$HOSTILE_SECRET" "$(dirname "$bmp")/16x9.bmp"
@@ -569,6 +621,78 @@ else
 	bad "a run that leaves links to this computer's files and a forged record"
 fi
 under "$(cat "$S")"
+# The build and the picture have a time each. A stand-in for zyper again: the
+# first build makes the app's libraries, the ones after it find them made.
+# SLOW_BUILD is how long that takes, "fails" or "never"
+mkdir -p "$T/slow-fw/sdk/bin"
+python3 -I - "$T/slow.bmp" << 'EOF'
+import struct, sys
+rows = b''.join(bytes((x & 255, y & 255, 90)) for y in range(480) for x in range(640))
+with open(sys.argv[1], 'wb') as f:
+    f.write(b'BM' + struct.pack('<IHHI', 54 + len(rows), 0, 0, 54) +
+            struct.pack('<IiiHHIIiiII', 40, 640, 480, 1, 24, 0, len(rows), 0, 0, 0, 0) + rows)
+EOF
+cat > "$T/slow-fw/sdk/bin/zyper" << 'EOF'
+#!/bin/sh
+for app; do :; done
+while [ $# -gt 0 ]; do
+	case $1 in --shot) bmp=$2 ;; esac
+	shift
+done
+echo "$bmp" >> "$SLOW_RUNS"
+case $SLOW_BUILD in
+fails) echo "zyper: a library in parts/ does not build"; exit 1 ;;
+never) sleep 40; exit 1 ;;
+esac
+[ -d "$app/build/parts" ] || { sleep "$SLOW_BUILD"; mkdir -p "$app/build/parts"; }
+mkdir -p "$app/build/host" && echo "a program" > "$app/build/host/app"
+cp "$SLOW_BMP" "$bmp.part" && mv "$bmp.part" "$bmp"
+EOF
+# slowly NAME SLOW_BUILD: the pictures of an app that builds like that
+slowly() {
+	mkdir -p "$T/$1" && cp -RP "$D/." "$T/$1/" && : > "$T/$1.runs"
+	out=$(SLOW_BUILD=$2 SLOW_RUNS=$T/$1.runs SLOW_BMP=$T/slow.bmp SHOTS_BUILD_MOST=${3:-} ZYPEROS_FIRMWARE=$T/slow-fw \
+		sh "$HERE/shots" --local "$T/$1" 2>&1)
+	rc=$?
+	S=$T/$1/shapes.txt
+}
+slowly slow 24
+if [ $rc -eq 0 ] && [ "$(wc -l < "$S" | tr -d ' ')" = 3 ] && [ "$(grep -c ' drawn$' "$S")" = 3 ]; then
+	ok "an app whose libraries take 24 s to build: three pictures, since a picture's 20 s start with the program"
+else
+	bad "an app whose libraries take 24 s to build"
+fi
+under "$out"
+slowly broken fails
+if [ $rc -ne 0 ] && [ "$(grep -c ' none zyper: a library in parts/ does not build$' "$S")" = 3 ] &&
+	[ "$(wc -l < "$T/broken.runs" | tr -d ' ')" = 1 ]; then
+	ok "an app that does not build for a computer: tried once, and each shape says why"
+else
+	bad "an app that does not build for a computer"
+fi
+under "$out"
+slowly endless never 2
+if [ $rc -ne 0 ] && [ "$(grep -c ' none its build for a computer took more than 2 s$' "$S")" = 3 ] &&
+	[ "$(wc -l < "$T/endless.runs" | tr -d ' ')" = 1 ]; then
+	ok "a build that does not end: stopped at its own limit, tried once, and each shape says so"
+else
+	bad "a build that does not end"
+fi
+under "$out"
+# The image those builds run in: what zyper tells a maker on Debian to install
+# for a build on a computer (SDL2, libcurl, FFmpeg for an app with video). Not
+# what a pack is made with, zyper's SQUASH_GET: the image has the toolchain's
+# own mksquashfs, and names it to zyper (ZYPER_MKSQUASHFS)
+debian=$(sed -n '/^SQUASH_GET=/d; s/.*sudo apt install \([a-z0-9 .+-]*\) on Debian.*/\1/p' "$FW/sdk/bin/zyper" | tr ' ' '\n' | sort -u)
+lacks=
+for p in $debian; do
+	grep -v '^[[:space:]]*#' "$REPO/sdk/Dockerfile" | tr -s '[:space:]\\;' '\n' | grep -qxF "$p" || lacks="$lacks $p"
+done
+if [ -n "$debian" ] && [ -z "$lacks" ]; then
+	ok "sdk/Dockerfile installs what zyper names for Debian: $(echo $debian)"
+else
+	bad "sdk/Dockerfile lacks what zyper names for Debian:${lacks:- (zyper names nothing)}"
+fi
 
 # ---- 7 ----
 part "7. the report"
