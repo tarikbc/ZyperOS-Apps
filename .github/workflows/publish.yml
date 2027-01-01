@@ -159,6 +159,9 @@ jobs:
               --appcat-check "$ac" --repo "$GITHUB_REPOSITORY"
             if [ -s "$W/published/apps-$level.txt" ]; then
               set -- "$@" --published "$W/published/apps-$level.txt" --published-built "$W/published/built.txt"
+            elif [ "$level" -gt 1 ] && [ -s "$W/published/apps-$((level - 1)).txt" ]; then
+              # A new level: it starts from the signed list of the level below
+              set -- "$@" --lower "$W/published/apps-$((level - 1)).txt" --published-built "$W/published/built.txt"
             elif [ "$FIRST" = yes ]; then
               set -- "$@" --first
             fi

@@ -68,6 +68,17 @@
 #     workflows has the pinned code, and tools/ready refuses a placeholder
 #     or two pins.
 #
+# 14. An app whose new version needs a later API level: the list of the
+#     level below keeps the version it has, as it was signed, in that
+#     publish, in the next one, and with a stop; the later level's list has
+#     the new one.
+#
+# 15. A new API level's first list, with no app changed: it starts from the
+#     list of the level below, each record as it was signed, and no pack is
+#     built again. Without that list, without built.txt's line, from another
+#     level's list, over a published list of its own, or where that one is
+#     lost, it is refused.
+#
 # A line for each thing, "ok" or "FAIL", with the tools' own lines under it.
 # It ends with 1 when anything failed.
 set -u
@@ -1290,6 +1301,130 @@ refuses "a checkout that is not the pinned commit: not ready" "is not the pinned
 	python3 -I "$HERE/ready" --root "$G" --build-runner an-arm64-runner --workflows "$T/running" --code "$sum"
 sed "s/^  CODE: .*/  CODE: \"$(printf '%040d' 0 | tr 0 b)\"/" "$R/.github/workflows/stop.yml" > "$R/.github/workflows/stop.new" && mv "$R/.github/workflows/stop.new" "$R/.github/workflows/stop.yml"
 refuses "two workflows that name two commits: not ready" "name two commits for the code" python3 -I "$HERE/ready" --root "$R"
+
+# ---- 14 ----
+part "14. an app whose new version needs a later API level"
+L=$T/levels
+mkdir -p "$L/c/apps/$ID" "$L/none"
+cp "$REPO/stops.txt" "$REPO/left.txt" "$REPO/sdk-image.txt" "$L/c/"
+cp "$ENTRY_KEPT" "$L/c/apps/$ID/app.txt"
+# version OUT BUILD API COMMIT: the app's pack as build-app leaves one, of
+# another build (a byte more, so another sum), and the entry that names it
+version() {
+	rm -rf "$1" && mkdir -p "$1" && cp -RP "$D" "$1/$ID"
+	v=$1/$ID
+	mv "$v/$ID-1.zyper" "$v/$ID-$2.zyper" 2> /dev/null
+	printf '%s' "$2" >> "$v/$ID-$2.zyper"
+	sed -e "s/^build .*/build $2/" -e "s/^version .*/version 1.0.$2/" -e "s/^api .*/api $3/" "$D/zyper.manifest" > "$v/zyper.manifest"
+	sed -e "s/^build .*/build $2/" -e "s/^file .*/file $ID-$2.zyper/" -e "s/^commit .*/commit $4/" \
+		-e "s/^size .*/size $(wc -c < "$v/$ID-$2.zyper" | tr -d ' ')/" \
+		-e "s/^sha256 .*/sha256 $(shasum -a 256 "$v/$ID-$2.zyper" | cut -d' ' -f1)/" "$D/pack.txt" > "$v/pack.txt"
+	sed -e "s/^commit .*/commit    $4/" -e 's/^tested .*/tested    brick/' "$ENTRY_KEPT" > "$L/c/apps/$ID/app.txt"
+}
+# lists OUT SEQ PACKS BEFORE [--published-only]: both levels' lists in OUT, as
+# the two workflows make them, from the ones in BEFORE; signed there too
+lists() {
+	mkdir -p "$1/signed"
+	for lv in 1 2; do
+		if [ -s "$4/signed/apps-$lv.txt" ]; then
+			python3 -I "$HERE/make-list" --root "$L/c" --packs "$3" --level $lv --seq "$2" --out "$1" --appcat-check "$AC" --trying \
+				--published "$4/signed/apps-$lv.txt" --published-built "$4/built.txt" ${5:+"$5"} || return 1
+		else
+			python3 -I "$HERE/make-list" --root "$L/c" --packs "$3" --level $lv --seq "$2" --out "$1" --appcat-check "$AC" --trying \
+				--first || return 1
+		fi
+		env ZYPEROS_CATALOG_KEY="$T/key.pem" sh "$HERE/sign-list" --appcat-check "$AC" "$1/apps-$lv.txt" "$1/signed/apps-$lv.txt" $lv || return 1
+	done
+}
+# The app's record in a list, whole
+record() { sed -n "/^app $ID /,/^end-app\$/p" "$1"; }
+# held WHAT DIR BUILD: level 1's record is the first one, byte for byte, and
+# level 2's is of BUILD
+held() {
+	if [ -s "$L/first" ] && [ "$(record "$2/apps-1.txt")" = "$(cat "$L/first")" ] && [ "$(record "$2/apps-2.txt" | sed -n 1p)" = "app $ID $3 1.0.$3" ] &&
+		! grep -q "^left " "$2/apps-1.txt" "$2/apps-2.txt"; then
+		ok "$1"
+	else
+		bad "$1 (level 1 has \"$(record "$2/apps-1.txt" | sed -n 1p)\", level 2 \"$(record "$2/apps-2.txt" | sed -n 1p)\")"
+	fi
+}
+C1=$(printf '%040d' 0 | tr 0 1) C2ND=$(printf '%040d' 0 | tr 0 2) C3=$(printf '%040d' 0 | tr 0 3)
+version "$L/p1" 1 1 "$C1"
+passes "build 1, of level 1: in both lists" lists "$L/l1" 1 "$L/p1" "$L/none"
+record "$L/l1/apps-1.txt" > "$L/first"
+version "$L/p2" 2 2 "$C2ND"
+passes "build 2, of level 2: the lists of that publish" lists "$L/l2" 2 "$L/p2" "$L/l1"
+held "level 1 keeps build 1 as it was signed, its handhelds too, and level 2 has build 2" "$L/l2" 2
+passes "the release's files: build 2's alone, build 1's are in their own release" \
+	python3 -I "$HERE/release-files" --keys "$T/keys" --firmware "$FW" --assets "$L/l2/assets.txt" \
+	"$L/release" "$L/l2/signed/apps-1.txt" "$L/l2/signed/apps-2.txt"
+passes "the next publish, with nothing of the app built" lists "$L/l3" 3 "$L/none" "$L/l2"
+held "the same two" "$L/l3" 2
+# says DIR LEVEL: what the firmware's reader says of the app in that signed list
+says() { "$AC" "$1/signed/apps-$2.txt" "$T/keys" "$2" 2>&1 | sed -n "s/^app $ID //p"; }
+cp "$L/c/stops.txt" "$L/stops"
+echo "another-app 1 It does not start." >> "$L/c/stops.txt"
+passes "a stop of another app (--published-only)" lists "$L/l4" 4 "$L/none" "$L/l3" --published-only
+held "the same two, with the stop" "$L/l4" 2
+[ "$(says "$L/l4" 1 | cut -d' ' -f1,2)" = "1 offered" ] && [ "$(says "$L/l4" 2 | cut -d' ' -f1,2)" = "2 offered" ] &&
+	ok "a handheld of level 1 is offered build 1, and one of level 2 build 2" || bad "what a handheld is offered: $(says "$L/l4" 1), $(says "$L/l4" 2)"
+# A stop is of its build and of every older one, so it reaches level 1's too
+cp "$L/stops" "$L/c/stops.txt" && echo "$ID 2 It does not start." >> "$L/c/stops.txt"
+passes "a stop of build 2" lists "$L/stop" 5 "$L/none" "$L/l4" --published-only
+held "the same two" "$L/stop" 2
+[ "$(says "$L/stop" 1 | cut -d' ' -f1,2)" = "1 stopped" ] && [ "$(says "$L/stop" 2 | cut -d' ' -f1,2)" = "2 stopped" ] &&
+	ok "and both are stopped, as a stop is of every older build too" || bad "a stop of build 2: $(says "$L/stop" 1), $(says "$L/stop" 2)"
+cp "$L/stops" "$L/c/stops.txt"
+version "$L/p5" 3 2 "$C3"
+passes "build 3, of level 2 again" lists "$L/l5" 6 "$L/p5" "$L/stop"
+held "level 1 has build 1 still, and level 2 build 3" "$L/l5" 3
+rm -rf "$L/c/apps/$ID"
+lists "$L/l6" 7 "$L/none" "$L/l5" > /dev/null 2>&1
+[ "$(grep -c "^left $ID\$" "$L/l6/apps-1.txt")" = 1 ] && [ "$(grep -c "^left $ID\$" "$L/l6/apps-2.txt")" = 1 ] &&
+	[ -z "$(record "$L/l6/apps-1.txt")" ] && ok "the entry removed: the app has left both lists" || bad "the entry removed: not left in both lists"
+
+# ---- 15 ----
+part "15. a new API level's first list, with no app changed"
+N=$T/new-level
+mkdir -p "$N/two/signed" "$L/c/apps/$ID"
+version "$L/p1" 1 1 "$C1"
+# new OUT ARGS: level 2's list, made with nothing built
+new() {
+	out=$1
+	shift
+	python3 -I "$HERE/make-list" --root "$L/c" --packs "$L/none" --level 2 --seq 9 --out "$out" --appcat-check "$AC" "$@"
+}
+LOW=$L/l1/signed/apps-1.txt
+ROWS=$L/l1/built.txt
+refuses "with --first alone: refused, there is no pack of it" "is not built" new "$N/no" --first
+passes "from level 1's list" new "$N/two" --lower "$LOW" --published-built "$ROWS"
+if [ -s "$L/first" ] && [ "$(record "$N/two/apps-2.txt")" = "$(cat "$L/first")" ] && [ "$(sed -n 2,3p "$N/two/apps-2.txt" | tr '\n' ' ')" = "seq 9 api 2 " ]; then
+	ok "the app's record is level 1's, byte for byte, in a list of level 2 with the publish's seq"
+else
+	bad "level 2's first list: $(sed -n 2,4p "$N/two/apps-2.txt" 2> /dev/null | tr '\n' ' ')"
+fi
+[ -f "$N/two/assets.txt" ] && [ ! -s "$N/two/assets.txt" ] && ok "it has no new file: the pack is in the release it came out with" || bad "level 2's first list brings files"
+cmp -s "$N/two/built.txt" "$ROWS" && ok "built.txt says the same of the app" || bad "built.txt changed"
+passes "the key signs it, and a handheld of level 2 keeps it" env ZYPEROS_CATALOG_KEY="$T/key.pem" sh "$HERE/sign-list" \
+	--appcat-check "$AC" "$N/two/apps-2.txt" "$N/two/signed/apps-2.txt" 2
+[ "$(says "$N/two" 2 | cut -d' ' -f1,2)" = "1 offered" ] && ok "a handheld of level 2 is offered the app" || bad "a handheld of level 2 is offered: $(says "$N/two" 2)"
+grep -v "^$ID " "$ROWS" > "$N/rows"
+refuses "built.txt has no line of the app: refused" "is not built" new "$N/no" --lower "$LOW" --published-built "$N/rows"
+refuses "over a list of its own: refused" "has a list of its own" new "$N/no" --lower "$LOW" --published "$N/two/signed/apps-2.txt" --published-built "$ROWS"
+refuses "from its own level's list: refused" "not the level below" new "$N/no" --lower "$N/two/signed/apps-2.txt" --published-built "$ROWS"
+sed 's/ 1$/ 2/' "$ROWS" > "$N/later"
+refuses "built.txt has the app at level 2, whose list is lost: refused" "is not here" new "$N/no" --lower "$LOW" --published-built "$N/later"
+refuses "from a list that is not there: refused" "is not there" new "$N/no" --lower "$N/no-such-list" --published-built "$ROWS"
+cp "$L/c/stops.txt" "$L/stops" && echo "$ID 1 It does not start." >> "$L/c/stops.txt"
+passes "a build that is stopped" new "$N/stopped" --lower "$LOW" --published-built "$ROWS"
+grep -q "^stop $ID 1 " "$N/stopped/apps-2.txt" && ok "the new level has the stop from its first list on" || bad "the stop is not in level 2's first list"
+cp "$L/stops" "$L/c/stops.txt"
+version "$L/p2" 2 2 "$C2ND"
+passes "a new version of level 2 in the same publish" python3 -I "$HERE/make-list" --root "$L/c" --packs "$L/p2" --level 2 --seq 9 \
+	--out "$N/both" --appcat-check "$AC" --trying --lower "$LOW" --published-built "$ROWS"
+[ "$(record "$N/both/apps-2.txt" | sed -n 1p)" = "app $ID 2 1.0.2" ] && ok "level 2 starts with the new version" || bad "level 2 has: $(record "$N/both/apps-2.txt" | sed -n 1p)"
+grep -q 'set -- "$@" --lower "$W/published/apps-$((level - 1)).txt" --published-built "$W/published/built.txt"' "$REPO/.github/workflows/publish.yml" &&
+	ok "publish.yml makes a new level's first list that way" || bad "publish.yml does not name the level below for a new level's first list"
 
 echo "selftest: $FAILS failed"
 [ "$FAILS" -eq 0 ]
