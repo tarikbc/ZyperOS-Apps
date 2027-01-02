@@ -1,0 +1,6 @@
+id        rom-doctor
+source    https://github.com/brendofreitas-dev/rom-doctor
+tag       v1.0.0
+commit    a39a2cda540c5fa0707ab335c6db05647f28f802
+subdir    .
+tested    r36h
